@@ -8,8 +8,12 @@
 import datetime, hashlib, json, os, re
 
 PREFIX = "@"
-RESERVED = {".claude", "claude", "tests", "runs", "rev", "samples", "history", "ledger.jsonl", "job.json", "tree.json", "tools.py"}   # the names the program keeps for itself (a test keeps this equal to runner.CONTROL_NAMES)
-EACH_DONE_FILE = "each_done.jsonl"   # the done-list of @each with skip_done "job": in the job's own folder, not in the work folder
+LEDGER_FILE = "ledger.jsonl"          # the one-time ledger of the job (and, in a run folder, of the run)
+EACH_DONE_FILE = "each_done.jsonl"    # the done-list of @each with skip_done "job": in the job's own folder, not in the work folder
+ENGINE_RECORDS = (LEDGER_FILE, EACH_DONE_FILE)   # every file only the engine writes in the job folder; a new engine file goes in this list and nowhere else
+LOCK_SUFFIX = ".lock"                 # the lock file the engine keeps beside each of them
+RESERVED = ({".claude", "claude", "tests", "runs", "rev", "samples", "history", "job.json", "tree.json", "tools.py"}
+            | set(ENGINE_RECORDS) | {n + LOCK_SUFFIX for n in ENGINE_RECORDS})   # the names the program keeps for itself; runner.CONTROL_NAMES is this very set (the ledger, the done-list and their locks included)
 
 class StepError(Exception):
     """a ready-made step cannot run as the card is set up (the message is plain words for the user)"""
@@ -123,6 +127,11 @@ def _each(slots, st, ctx):
 
 BLANK = re.compile(r"\{([^{}]+)\}")
 BAD_CHARS = re.compile(r'[<>:"|?*\x00-\x1f]')
+DEVICE_NAME = re.compile(r"^(con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])$", re.I)   # Windows device names: a file of this name (with any ending, in any letter case) opens the device, not a file
+
+def _device(p):
+    """True when a part of a file name is a Windows device name: the text before the first dot, spaces at its end taken off, is one (CON.txt, nul , Com1.x.y, LPT with a superscript digit)"""
+    return bool(DEVICE_NAME.match(p.split(".", 1)[0].rstrip(" ")))
 
 def _blank_value(v):
     v = "".join(c for c in str(v or "") if c.isalnum() or c in " -_")
@@ -143,8 +152,8 @@ def _save_text(slots, st, ctx):
     name = BLANK.sub(fillin, st["file"])
     if bad: return "bad_name", {"reason": "the file name has nothing left for %s after it was cleaned" % ", ".join(bad)}
     parts = [p for p in re.split(r"[\\/]+", name) if p not in ("", ".")]
-    if not parts or re.match(r"^([A-Za-z]:|[\\/~])", name.strip()) or any(p == ".." or BAD_CHARS.search(p) or p.rstrip(". ").lower() in RESERVED or p != p.strip() for p in parts):
-        return "bad_name", {"reason": "the file name %s is empty, leaves the work folder or uses a name the program keeps" % json.dumps(name)}
+    if not parts or re.match(r"^([A-Za-z]:|[\\/~])", name.strip()) or any(p == ".." or BAD_CHARS.search(p) or p.rstrip(". ").lower() in RESERVED or _device(p) or p != p.strip() for p in parts):
+        return "bad_name", {"reason": "the file name %s is empty, leaves the work folder, is a Windows device name or uses a name the program keeps" % json.dumps(name)}
     jd = os.path.realpath(ctx["job_dir"]); wf = str(slots.get("Work folder") or "work").strip() or "work"
     root = os.path.realpath(os.path.join(jd, wf))
     if not _under(root, jd): return "bad_name", {"reason": "the work folder is not a folder inside the job"}
@@ -194,6 +203,7 @@ def _save_text_card(card, names):
         elif any(p == ".." for p in parts): P.append("the file name must not climb out of the work folder (no ..)")
         elif any(BAD_CHARS.search(p) for p in parts): P.append('the file name has a character a file name cannot have (one of < > : " | ? *)')
         elif any(p.rstrip(". ").lower() in RESERVED for p in parts): P.append("the file name uses a name the program keeps for itself (%s)" % next(p for p in parts if p.rstrip(". ").lower() in RESERVED))
+        elif any(_device(p) for p in parts): P.append("the file name uses a Windows device name (%s), which opens a device and not a file" % next(p for p in parts if _device(p)))
     return P
 
 def _check_text_card(card, names):

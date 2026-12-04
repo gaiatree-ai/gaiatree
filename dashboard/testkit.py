@@ -679,7 +679,7 @@ def field_key_problems(info, k, v, tag):
                 y = y.strip()
                 if f["kind"] == "choice" and y not in f["choices"]: P.append("%s: %s is not one of the choices of %s (%s)." % (tag, json.dumps(y), n, ", ".join(f["choices"])))
                 elif f["kind"] == "yesno" and y not in ("yes", "no"): P.append("%s: %s must be yes or no for %s." % (tag, json.dumps(y), n))
-                elif f["kind"] == "number" and not R.NUMBER_TEXT.match(y): P.append("%s: %s is not a number, and %s is a number field." % (tag, json.dumps(y), n))
+                elif f["kind"] == "number" and R.number_value(y) is None: P.append("%s: %s is not a number the program accepts (digits with an optional minus sign, a decimal point and a power of ten; at most %d digits and a power of ten from -%d to %d), and %s is a number field." % (tag, json.dumps(y), R.NUMBER_MAX_DIGITS, R.NUMBER_MAX_EXP, R.NUMBER_MAX_EXP, n))
                 elif f["kind"] == "date" and not _real_date(y): P.append("%s: %s is not a real date written as YYYY-MM-DD, and %s is a date field." % (tag, json.dumps(y), n))
     return P
 
@@ -883,8 +883,8 @@ def judge_fields(card, ex, ans):
     kinds = {f["name"]: f["kind"] for f in A.fields_of(card)}; why = []
     def same(n, a, b):
         if kinds.get(n) == "number":
-            try: return float(a) == float(b)
-            except ValueError: return False
+            x, y = R.number_value(a), R.number_value(b)   # exact decimal values: 2, 2.0 and 2.00 are the same, 9007199254740992 and 9007199254740993 are not
+            return x is not None and y is not None and x == y
         return a == b.strip()
     for n, x in (ex.get("field_is") or {}).items():
         if not same(n, got.get(n, ""), x): why.append("%s was %s, not %s" % (n, json.dumps(got.get(n, ""), ensure_ascii=False), json.dumps(x, ensure_ascii=False)))

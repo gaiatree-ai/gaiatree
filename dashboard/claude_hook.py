@@ -17,6 +17,7 @@ MCP_PREFIX = "mcp__gaiatree__"
 WILD = "*?[{"
 CRED_NAMES = {"mcp.json", "settings.json"}   # compared after normcase
 BAD_NAMES = {".claude", "claude.md", ".mcp.json"}   # lower case: names compared after normcase
+ENGINE_FILES = {"ledger.jsonl", "each_done.jsonl", "ledger.jsonl.lock", "each_done.jsonl.lock"}   # the files only the engine writes (a test keeps this equal to steps.ENGINE_RECORDS and their locks)
 
 def real(p):
     return os.path.normcase(os.path.realpath(os.path.abspath(p)))
@@ -67,7 +68,7 @@ def pattern_base(pat, root):
 
 def control_name(rp, job):
     rel = os.path.relpath(rp, job).split(os.sep)
-    if rel[0] == "runs" or rel[-1] == "ledger.jsonl": return "GaiaTree: the runs folder and the ledger files are the program's own record; they cannot be changed from a pass."
+    if rel[0] == "runs" or rel[-1].rstrip(". ").lower() in ENGINE_FILES: return "GaiaTree: the runs folder, the ledger files and the done-list are the program's own record; they cannot be changed from a pass."
     if rel[0] in ("tests", "claude"): return "GaiaTree: the tests folder belongs to the test writer and the claude folder holds the guard's own files. Neither can be changed from a pass. If a test is wrong, say so with dispute_test."
     if rel[0] == "samples" and len(rel) < 3: return "GaiaTree: a sample file goes in samples/<card id>/<file name>. Use save_sample for spreadsheets and Word files."
     if len(rel) == 1 and rel[0] in ("job.json", "tree.json"): return "GaiaTree: job.json and tree.json are kept by the dashboard. Change cards with the dashboard tools (save_card, delete_card)."

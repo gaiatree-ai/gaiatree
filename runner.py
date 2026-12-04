@@ -18,7 +18,7 @@
 # Built tools run behind a guard (see install_guard): files only in the work folder, no programs, no network, unless job.json grants it.
 # A tool step whose tool name starts with @ is a ready-made step (steps.py): its settings are the card's "set" field, its saved state is S["steps"][card id].
 # It runs under the same guard, ledger and once rules as a tool from tools.py.
-import json, sys, os, time, re, hashlib, types, threading, socket, argparse, urllib.parse, traceback
+import json, sys, os, time, re, hashlib, types, threading, socket, argparse, urllib.parse, traceback, decimal
 from datetime import datetime
 if __name__ == "__main__": sys.dont_write_bytecode = True   # run as the program: leave no .pyc beside the code
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -179,9 +179,18 @@ def _audit(event, args):
 def _block(msg):
     BLOCKS.append(msg); raise Blocked(msg)
 
+def _engine_file(G, c):
+    """True for a path that is, or is inside, a name the program keeps for itself directly in the job folder (the ledger, the done-list, their locks, job.json, tree.json, tools.py, the runs and the other control folders), whatever the work folders and grants are"""
+    j = G.get("job")
+    if not j or not _under(c, [j]) or c == j: return False
+    first = os.path.relpath(c, j).split(os.sep)[0]
+    return first.split(":")[0].rstrip(". ").lower() in CONTROL_NAMES   # (a name with a colon is a data stream of the same file on Windows)
+
 def _check_write(G, p):
     c = _canon(p)
     if c is None: return
+    if _engine_file(G, c):
+        _block("blocked: tried to write outside the work folder (a file or folder the program keeps for itself): " + (os.fsdecode(os.fspath(p)) if not isinstance(p, int) else str(p)))
     if not _under(c, G["write"]):
         _block("blocked: tried to write outside the work folder: " + (os.fsdecode(os.fspath(p)) if not isinstance(p, int) else str(p)))
 
@@ -226,7 +235,7 @@ def install_guard(job_dir, run_dir, cfg, allow, extra_work=()):
         if isinstance(w, str) and w.strip(): gw.append(w if os.path.isabs(w) else os.path.join(job_dir, w))
     progs = {_prog(x) for x in (allow.get("programs") or []) if isinstance(x, str) and x.strip()}
     net = allow.get("network") is True
-    GUARD = {"write": [_canon(r) or r for r in roots + gw], "programs": progs, "network": net}
+    GUARD = {"write": [_canon(r) or r for r in roots + gw], "programs": progs, "network": net, "job": _canon(job_dir) or job_dir}
     if not hasattr(sys, "_gaiatree_guard"):
         sys.addaudithook(_audit); sys._gaiatree_guard = True
         _wrap_sqlite()
@@ -294,7 +303,7 @@ LOCK_WAIT = 30        # seconds a runner waits for another runner's ledger lock
 class ledger_lock:
     """An interprocess lock around ledger lookup plus the started record: an operating-system lock on a file beside the ledger, held until this runner lets go
     or its process ends (a crash frees it), never taken over because of the file's age. After LOCK_WAIT seconds the wait ends with an error and the step is not run."""
-    def __init__(self, ledger_path): self.path = ledger_path + ".lock"; self.f = None
+    def __init__(self, ledger_path): self.path = ledger_path + ST.LOCK_SUFFIX; self.f = None
     def _try(self):
         with engine_io(): f = open(self.path, "a+b")
         try:
@@ -369,6 +378,20 @@ def read_object(text):
     return None
 
 NUMBER_TEXT = re.compile(r"^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$")
+NUMBER_MAX_DIGITS = 40   # the size rule of a number field, in one place: at most this many digits in the number as written,
+NUMBER_MAX_EXP = 99      # and a power of ten (e or E) from -99 to 99. NaN, infinities and anything else that is not plain digits are not numbers.
+
+def number_value(text):
+    """the exact value (a decimal.Decimal) of the text of a number field, or None when it is not a number the program accepts: the form of NUMBER_TEXT, at most
+    NUMBER_MAX_DIGITS digits and a power of ten within plus or minus NUMBER_MAX_EXP. 2, 2.0 and 2.00 have the same value; nothing that differs does."""
+    s = text.strip() if isinstance(text, str) else ""
+    if not NUMBER_TEXT.match(s): return None
+    mant, _, exp = s.lower().partition("e")
+    if sum(c.isdigit() for c in mant) > NUMBER_MAX_DIGITS or len(exp.lstrip("+-").lstrip("0")) > 3: return None   # (an exponent of many digits is far too big; int() of it would be refused by Python)
+    try:
+        if abs(int(exp or 0)) > NUMBER_MAX_EXP: return None
+        return decimal.Decimal(s)
+    except (ValueError, decimal.InvalidOperation): return None
 
 def fill_fields(card, text):
     """checks the answer of a card that fills fields -> (ok, values, problem). values: {field name: text} for every field in the card's order (an empty optional field is empty text; keys the card does not name are dropped).
@@ -385,7 +408,8 @@ def fill_fields(card, text):
             continue
         if k == "number":
             s = str(v) if isinstance(v, _Num) else (v.strip() if isinstance(v, str) else None)
-            if s is not None and NUMBER_TEXT.match(s): out[nm] = s
+            if s is not None and number_value(s) is not None: out[nm] = s
+            elif s is not None and NUMBER_TEXT.match(s): bad.append("%s is too big or too long for a number here (at most %d digits and a power of ten from -%d to %d)" % (nm, NUMBER_MAX_DIGITS, NUMBER_MAX_EXP, NUMBER_MAX_EXP))
             else: bad.append("%s is not a number" % nm)
         elif k == "date":
             s = v if isinstance(v, str) and not isinstance(v, _Num) else ""
@@ -595,8 +619,8 @@ def main():
             except Exception: allow = {}
             if not isinstance(allow, dict): allow = {}
         allow = intersect_allow(allow, current_allow(job_dir), job_dir)   # a grant taken back since the run started is gone; a new one is not picked up by a run that began without it
-        ledger = os.path.join(run_dir, "ledger.jsonl")
-        job_ledger = os.path.join(job_dir, "ledger.jsonl")
+        ledger = os.path.join(run_dir, ST.LEDGER_FILE)
+        job_ledger = os.path.join(job_dir, ST.LEDGER_FILE)
         max_steps = int(cfg.get("max_steps") or 200)
 
         def save():
@@ -928,7 +952,7 @@ def slot_path_escapes(slots, sandbox, path_names=()):
             if c is None or not (sb and _under(c, [sb])): bad.append(str(k)); break
     return bad
 
-CONTROL_NAMES = {".claude", "claude", "tests", "runs", "rev", "samples", "history", "ledger.jsonl", "job.json", "tree.json", "tools.py"}
+CONTROL_NAMES = ST.RESERVED   # one list for the whole program (steps.py): the control folders, job.json, tree.json, tools.py, the ledger, the done-list and the lock beside each
 
 def work_folder_problem(value):
     """None when a 'Work folder' value is acceptable, else why not: it may not name a control file or folder of the job (in any part of the path)"""

@@ -493,6 +493,55 @@ k3b = open(os.path.join(POC, "kit", "03_building.md"), encoding="utf-8").read()
 check("9b the kit says house-style rules are settings of @check_text, with the forbidden words listed on the card", all(x in k3b for x in ("House-style rules", "no greeting", "exactly N lines", "must_not_contain_words", "must_not_start_with", "exact_lines", "min_words")), "")
 check("9b the kit says to save the card first, then its samples", "Order of saving: save the tool step's card first" in k3b and "only then its samples" in k3b, "")
 
+# ======================================================== 6e. hardening: the done-list and the other engine files are reserved everywhere; Windows device names are refused
+import ast
+check("6e one list: the ledger, the done-list and the lock beside each are reserved, and the reserved names are the engine's control names", {"ledger.jsonl", "each_done.jsonl", "ledger.jsonl.lock", "each_done.jsonl.lock"} <= ST.RESERVED and R.CONTROL_NAMES is ST.RESERVED and set(ST.ENGINE_RECORDS) <= ST.RESERVED, ST.RESERVED)
+_hook = open(os.path.join(DASH, "claude_hook.py"), encoding="utf-8").read()
+_hf = ast.literal_eval(re.search(r"^ENGINE_FILES = (\{.*?\})", _hook, re.M).group(1))
+check("6e the builder's hook lists the same engine files (ledger, done-list, locks)", _hf == set(ST.ENGINE_RECORDS) | {n + ST.LOCK_SUFFIX for n in ST.ENGINE_RECORDS}, _hf)
+TOUCH = "import os\nHERE = os.path.dirname(os.path.abspath(__file__))\ndef touch(slots):\n    open(os.path.join(HERE, slots['Name']), 'w').close()\n    return 'ok', {}\ndef rm(slots):\n    os.remove(os.path.join(HERE, slots['Name']))\n    return 'ok', {}\n"
+def work_target_refused(nm):
+    try: TK.work_target("{work}/x/" + nm); return False
+    except Exception as e: return "keeps for itself" in str(e) or nm.endswith(" ")   # a name with a space at its end is refused for that reason first
+for nm in ("each_done.jsonl", "each_done.jsonl.lock", "ledger.jsonl.lock", "Each_Done.JSONL", "each_done.jsonl. "):
+    T6 = {"title": "t", "start": "in", "blocks": [INP, card("chk", "touch", [W("@end", "ok")], [fixed("Name", "x"), fixed("Work folder", nm)])]}
+    check("6e check_tree refuses a Work folder slot that names %r" % nm, has(TU.check_tree(T6, TOUCH, 4096, 3000, set()), "keeps for itself"), TU.check_tree(T6, TOUCH, 4096, 3000, set())["problems"])
+    check("6e @save_text and the tree check refuse a file named %r" % nm, sv("t", {"file": nm})[0] == "bad_name" and has(probs2(svcard({"file": nm})), "keeps for itself"), nm)
+    check("6e the test sandbox refuses a work target that ends in %r" % nm, work_target_refused(nm), nm)
+_pre = '{"t": "2026-12-04T00:00:00", "card": "each", "item": "x"}\n'
+def guard_job(name, fn, victim, wf=None, grant=False):
+    slots = [fixed("Name", victim)] + ([fixed("Work folder", wf)] if wf else [])
+    d = mkjob(name, tree({"id": "in", "label": "in", "kind": "input", "value": "", "next": [W("t")]}, card("t", fn, [W("@end", "ok"), W("@ask", "anything else")], slots)), TOUCH, {"created": "2026-12-04T00:00:00"})
+    if grant: json.dump({"created": "2026-12-04T00:00:00", "allow": {"write": [d]}}, open(os.path.join(d, "job.json"), "w"))
+    for f in ("each_done.jsonl", "ledger.jsonl", "each_done.jsonl.lock", "ledger.jsonl.lock"): open(os.path.join(d, f), "w").write(_pre)
+    rc, out = run(d, "r1"); s = state(d, "r1")
+    return d, " ".join(s["log"]) + " " + " ".join(str(e.get("note")) for e in events(d, "r1"))
+for fn in ("touch", "rm"):
+    for k, victim in enumerate(("each_done.jsonl", "each_done.jsonl.lock", "ledger.jsonl.lock", "Each_Done.JSONL")):
+        for j, (wf, grant, why) in enumerate(((None, False, "no grant"), ("each_done.jsonl", False, "a Work folder slot that names the done-list"), (None, True, "the whole job folder granted for writing"))):
+            d, note = guard_job("g_%s_%d_%d" % (fn, k, j), fn, victim, wf, grant)
+            real = "each_done.jsonl" if victim.lower() == "each_done.jsonl" else victim
+            kept = os.path.exists(os.path.join(d, real)) and open(os.path.join(d, real), encoding="utf-8").read() == _pre
+            check("6e the tool's %s of %s is blocked and the file is untouched (%s)" % ("clearing" if fn == "touch" else "deleting", victim, why), "tried to write outside the work folder (a file or folder the program keeps for itself)" in note and kept, (note[-200:], kept))
+d, note = guard_job("g_stream", "touch", "each_done.jsonl::$DATA", None, True)
+check("6e clearing the done-list through its data stream name is blocked too (the whole job folder granted for writing)", "keeps for itself" in note and open(os.path.join(d, "each_done.jsonl"), encoding="utf-8").read() == _pre, note[-300:])
+# the reviewer's story: two runs with skip_done job; the done-list is the engine's alone, so each item is handled once
+dK = each_job("k", {"max_items": 10, "skip_done": "job"}); open(os.path.join(dK, "flag.txt"), "w").write("go")
+rc, out = run(dK, "r1", "--request", "a\nb"); n1 = open(os.path.join(dK, ST.EACH_DONE_FILE), encoding="utf-8").read()
+rc, out = run(dK, "r2", "--request", "a\nb")
+check("6e two runs with skip_done job handle each item once and the done-list is the engine's own record", handled(dK) == ["a|1", "b|2"] and open(os.path.join(dK, ST.EACH_DONE_FILE), encoding="utf-8").read() == n1 and n1.count("\n") == 2, (handled(dK), n1))
+bef = files()
+DEV = ("CON", "con", "PRN", "AUX", "NUL", "Nul", "COM1", "com9", "LPT1", "lpt9", "COM¹", "COM²", "LPT³", "CON.txt", "nul.tar.gz", "com1.log", "AUX.", "CON ", "nul .txt", "a/CON", "a/b/nul.txt", "CONIN$", "CONOUT$")
+for nm in DEV:
+    try: r = sv("text", {"file": nm})[0]
+    except ST.StepError: r = "refused"
+    check("6e a Windows device name %r is bad_name and nothing is opened" % nm, r == "bad_name" and files() == bef, (nm, r))
+    if nm != "CON ":
+        check("6e check_tree reports a fixed file %r that can only be a device name" % nm, has(probs2(svcard({"file": nm})), "device name"), probs2(svcard({"file": nm}))["problems"])
+for nm in ("console.txt", "COM0", "COM10", "LPT0", "aux_notes.txt", "nulled", "com1x", "xcon", "notes/context.txt"):
+    r = sv("text", {"file": nm})[0]
+    check("6e an ordinary name %r that only looks like a device name is still saved" % nm, r == "saved", (nm, r))
+
 # ======================================================== 10. nothing left behind
 check("10 no __pycache__ was made in the program folder", not pycache(), pycache())
 shutil.rmtree(TMP, ignore_errors=True)
