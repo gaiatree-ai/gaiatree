@@ -274,7 +274,7 @@ STEPS = {
         "statuses": [
             {"name": "saved", "gives": ["file"], "line": "Written and read back. Gives the file's path relative to the work folder."},
             {"name": "exists", "gives": ["file"], "line": "Mode new and the file is there. Nothing is written."},
-            {"name": "bad_name", "gives": ["reason"], "line": "The file name is empty after cleaning, or would leave the work folder. Nothing is written."},
+            {"name": "bad_name", "gives": ["reason"], "line": "The file name is empty after cleaning, would leave the work folder, is a name the program keeps for itself, or is a Windows device name (CON, NUL, COM1 and the like). Nothing is written."},
             {"name": "empty", "gives": [], "line": "There is no text. Nothing is written."}],
         "notes": ["The text is written as UTF-8. The step never writes outside the work folder."]},
 }

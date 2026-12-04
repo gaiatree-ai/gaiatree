@@ -523,6 +523,19 @@ for fn in ("touch", "rm"):
             real = "each_done.jsonl" if victim.lower() == "each_done.jsonl" else victim
             kept = os.path.exists(os.path.join(d, real)) and open(os.path.join(d, real), encoding="utf-8").read() == _pre
             check("6e the tool's %s of %s is blocked and the file is untouched (%s)" % ("clearing" if fn == "touch" else "deleting", victim, why), "tried to write outside the work folder (a file or folder the program keeps for itself)" in note and kept, (note[-200:], kept))
+TOUCH_KEEP = TOUCH
+TOUCH = TOUCH + "def att(slots):\n    import sqlite3\n    c = sqlite3.connect(':memory:')\n    c.execute(\"attach database '%s' as o\" % os.path.join(HERE, slots['Name']).replace(\"'\", \"''\"))\n    c.execute('create table o.t(a)'); c.commit(); c.close()\n    return 'ok', {}\n"
+for k, victim in enumerate(("each_done.jsonl", "each_done.jsonl.lock", "ledger.jsonl.lock", "Each_Done.JSONL")):
+    for j, (wf, grant, why) in enumerate(((None, False, "no grant"), (None, True, "the whole job folder granted for writing"))):
+        d, note = guard_job("g_att_%d_%d" % (k, j), "att", victim, wf, grant)
+        real = "each_done.jsonl" if victim.lower() == "each_done.jsonl" else victim
+        check("6e attaching %s as a SQLite database is blocked and the file is untouched (%s)" % (victim, why), "tried to write outside the work folder" in note and (not grant or "keeps for itself" in note) and open(os.path.join(d, real), encoding="utf-8").read() == _pre, note[-300:])
+# the reviewer's second story: an empty done-list turned into a database made the next run hand an item out again
+dQ = mkjob("g_att_empty", tree({"id": "in", "label": "in", "kind": "input", "value": "", "next": [W("t")]}, card("t", "att", [W("@end", "ok"), W("@ask", "anything else")], [fixed("Name", "each_done.jsonl")])), TOUCH, {"created": "2026-12-04T00:00:00"})
+json.dump({"created": "2026-12-04T00:00:00", "allow": {"write": [dQ]}}, open(os.path.join(dQ, "job.json"), "w")); open(os.path.join(dQ, "each_done.jsonl"), "w").close()
+rc, out = run(dQ, "r1")
+check("6e an empty done-list cannot be turned into a database by a tool, even with the whole job folder granted", os.path.getsize(os.path.join(dQ, "each_done.jsonl")) == 0 and "keeps for itself" in " ".join(state(dQ, "r1")["log"]) + " ".join(str(e.get("note")) for e in events(dQ, "r1")), os.path.getsize(os.path.join(dQ, "each_done.jsonl")))
+TOUCH = TOUCH_KEEP
 d, note = guard_job("g_stream", "touch", "each_done.jsonl::$DATA", None, True)
 check("6e clearing the done-list through its data stream name is blocked too (the whole job folder granted for writing)", "keeps for itself" in note and open(os.path.join(d, "each_done.jsonl"), encoding="utf-8").read() == _pre, note[-300:])
 # the reviewer's story: two runs with skip_done job; the done-list is the engine's alone, so each item is handled once

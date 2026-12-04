@@ -208,6 +208,9 @@ def _sqlite_authorizer(action, arg1, arg2, dbname, source):
         db = urllib.parse.unquote(urllib.parse.urlparse(db).path)
         if re.match(r"^/[A-Za-z]:", db): db = db[1:]
     c = _canon(db)
+    if c is not None and _engine_file(G, c):   # the same rule as _check_write: a file the program keeps for itself is never a tool's, whatever the grants are
+        BLOCKS.append("blocked: tried to write outside the work folder (a file or folder the program keeps for itself): " + arg1)
+        return sqlite3.SQLITE_DENY
     if c is not None and _under(c, G["write"]): return sqlite3.SQLITE_OK
     BLOCKS.append("blocked: tried to write outside the work folder: " + arg1)
     return sqlite3.SQLITE_DENY

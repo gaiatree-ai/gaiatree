@@ -149,7 +149,7 @@ Saves or appends text in a file in the job's work folder, and checks the file af
 | Setting | `ending` | Optional, text (may be empty), default "\n". Text added after the text (one line break unless set). |
 | Status | `saved` | Gives `file`. Written and read back. Gives the file's path relative to the work folder. |
 | Status | `exists` | Gives `file`. Mode new and the file is there. Nothing is written. |
-| Status | `bad_name` | Gives `reason`. The file name is empty after cleaning, or would leave the work folder. Nothing is written. |
+| Status | `bad_name` | Gives `reason`. The file name is empty after cleaning, would leave the work folder, is a name the program keeps for itself, or is a Windows device name (CON, NUL, COM1 and the like). Nothing is written. |
 | Status | `empty` | Gives nothing. There is no text. Nothing is written. |
 
 - The text is written as UTF-8. The step never writes outside the work folder.
