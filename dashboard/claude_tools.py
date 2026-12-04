@@ -3,7 +3,7 @@
 # role build (default): the builder's tools. role tests: only get_job (no card wording), list_test_targets, read_sample and save_tests, for the separate test writer.
 # Every tool calls the dashboard's own HTTP API for that job, so history, checks and measuring stay in one place.
 # It cannot start a run, answer a stop or stop a run: runs can touch real devices and belong to the user.
-import argparse, json, os, sys, urllib.error, urllib.request
+import argparse, json, os, re, sys, urllib.error, urllib.request
 
 ARGS = None
 
@@ -40,6 +40,20 @@ def fit(d, key, start=0, ask=""):
     left = len(rows) - lo
     return out(dict(d, **{key: rows[:lo], "more": "%d more %s not shown because the reply would be too long. %s" % (left, key, ask.replace("{next}", str(max(0, start) + lo)))}))
 
+def check_brief(ids):
+    """what check_job would say about the cards just saved (their own problems and warnings, each cut short) and whether the whole job is clean; added to the reply of a save so the builder does not call check_job after every save. Never fails a save."""
+    try:
+        r = need(*call("GET", "check")); pr, wa = r.get("problems") or [], r.get("warnings") or []
+        mine = lambda p: any(re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(str(i)), p) for i in ids)
+        own, ownw = [p for p in pr if mine(p)], [w for w in wa if mine(w)]
+        cut = lambda x: x if len(x) <= 300 else x[:297] + "..."
+        out = ["Check of the job after this save: %s (%d problem%s in all, %d warning%s)." % ("CLEAN, no problems" if not pr else "NOT clean", len(pr), "" if len(pr) == 1 else "s", len(wa), "" if len(wa) == 1 else "s")]
+        if own: out.append("Problems about the cards you just saved (fix these):\n- " + "\n- ".join(cut(p) for p in own[:6]) + ("\n- ...and %d more" % (len(own) - 6) if len(own) > 6 else ""))
+        if len(pr) > len(own): out.append("%d other problem%s are not about these cards (a card you have not saved yet can cause some). Call check_job once, before mark_built." % (len(pr) - len(own), "" if len(pr) - len(own) == 1 else "s"))
+        if ownw: out.append("Warnings about these cards:\n- " + "\n- ".join(cut(w) for w in ownw[:4]) + ("\n- ...and %d more" % (len(ownw) - 4) if len(ownw) > 4 else ""))
+        return "\n" + "\n".join(out)
+    except Exception: return ""
+
 def list_cards(a):
     r = need(*call("GET", "cards")); start = a.get("start") if isinstance(a.get("start"), int) else 0
     rows = []
@@ -51,7 +65,7 @@ def list_cards(a):
                 row["tokens"] = c.get("total"); row["percent_of_window"] = c.get("percent")
             if c.get("last"): row["last_real"] = {"in": c["last"].get("in"), "out": c["last"].get("out")}
         rows.append(row)
-    return fit({"window": r.get("window"), "model": r.get("model"), "tools": [t["name"] for t in r.get("tools") or []], "cards": rows}, "cards", start, "Call list_cards again with start {next} for the next ones, or get_card for one card.")
+    return fit({"window": r.get("window"), "model": r.get("model"), "tools": [t["name"] for t in r.get("tools") or []], "ready_steps": [{"name": x["name"], "line": x["line"]} for x in r.get("ready_steps") or []], "ready_steps_note": "A ready-made step is a tool step whose tool name is one of these: use it instead of writing a tool. Its slots, settings and statuses are in the kit part Ready-made steps.", "cards": rows}, "cards", start, "Call list_cards again with start {next} for the next ones, or get_card for one card.")
 
 def get_card(a):
     T = need(*call("GET", "tree")); c = next((b for b in T["blocks"] if b.get("id") == a.get("id")), None)
@@ -62,7 +76,7 @@ def save_card(a):
     c = a.get("card")
     if not isinstance(c, dict) or not isinstance(c.get("id"), str) or not c["id"].strip(): raise Fail("The card needs an id.")
     if not isinstance(c.get("label"), str): raise Fail("The card needs a label.")
-    T = need(*call("GET", "tree")); c = dict(c, editedBy="claude")
+    T = need(*call("GET", "tree")); c = dict(c, editedBy="claude-2")   # claude-2: saved by a builder that was asked to give every tool wire its means (check_job treats a missing one as a problem for such a card)
     i = next((k for k, b in enumerate(T["blocks"]) if b.get("id") == c["id"]), None)
     if i is None: T["blocks"].append(c)
     else:
@@ -70,7 +84,7 @@ def save_card(a):
             if k in T["blocks"][i] and k not in c: c[k] = T["blocks"][i][k]
         T["blocks"][i] = c
     r = need(*call("PUT", "tree", T))
-    return "The card %s was %s and saved (history file %s)." % (c["id"], "added" if i is None else "replaced", r.get("history"))
+    return "The card %s was %s and saved (history file %s)." % (c["id"], "added" if i is None else "replaced", r.get("history")) + check_brief([c["id"]])
 
 def delete_card(a):
     cid = a.get("id"); T = need(*call("GET", "tree"))
@@ -86,10 +100,26 @@ def measure(a):
     rows = [{"id": c["id"], "name": c["label"], "tokens": c.get("total"), "fixed": c.get("fixed"), "room": c.get("room_total"), "answer": c.get("answer"), "percent_of_window": c.get("percent")} for c in r["cards"]]
     return out(rows) if len(out(rows)) <= REPLY_MAX else fit({"cards": rows}, "cards", 0, "Call measure with one card id to see a card that is not shown.")
 
+MAX_INPUTS = 8
+
+def test_card_many(a):
+    """several inputs for one card in one call, run one after another on the local model: one line per input (the answer, whether it was in the right form, the seconds)"""
+    ins = a.get("inputs")
+    if not isinstance(ins, list) or not ins or not all(isinstance(x, dict) for x in ins): raise Fail("inputs must be a list of objects, each with values (slot name to text) and request.")
+    if len(ins) > MAX_INPUTS: raise Fail("At most %d inputs in one call (you gave %d). Send the rest in a second call." % (MAX_INPUTS, len(ins)))
+    lines = []
+    for k, x in enumerate(ins, 1):
+        try: r = need(*call("POST", "single", {"card": a["card"], "values": x.get("values") or {}, "request": x.get("request") or "", "from_claude": True}))
+        except Fail as ex: lines.append("%d) error: %s" % (k, ex)); continue
+        l = r["event"]["llm"]; lines.append("%d) answer: %s | form ok: %s | %s s" % (k, json.dumps(l.get("answer_raw"), ensure_ascii=False), "yes" if l.get("form_ok") else "NO", l.get("seconds")))
+    return "\n".join(lines)
+
 def test_card(a):
     if not a.get("card"): raise Fail("Name the card id.")
+    if a.get("inputs") is not None: return test_card_many(a)
     r = need(*call("POST", "single", {"card": a["card"], "values": a.get("values") or {}, "request": a.get("request") or "", "from_claude": True}))
     l = r["event"]["llm"]
+    if r["event"].get("fields") is not None: return out({"fields": r["event"]["fields"], "answer": l.get("answer_raw"), "tokens_in": l.get("in"), "tokens_out": l.get("out"), "seconds": l.get("seconds"), "form_ok": l.get("form_ok"), "form_forced": l.get("form_forced")})
     return out({"answer": l.get("answer_raw"), "tokens_in": l.get("in"), "tokens_out": l.get("out"), "seconds": l.get("seconds"), "form_ok": l.get("form_ok")})
 
 def read_log(a):
@@ -120,7 +150,7 @@ def save_cards(a):
     cs = a.get("cards")
     if not isinstance(cs, list) or not cs: raise Fail("Give a list of cards.")
     r = need(*call("POST", "cards/save", {"cards": cs}))
-    return "Saved %d cards in one save: %d added, %d replaced; the job now has %d cards. Cards with no x and y were placed left to right in wire order. History file %s." % (len(cs), len(r["added"]), len(r["replaced"]), r["cards"], r.get("history"))
+    return "Saved %d cards in one save: %d added, %d replaced; the job now has %d cards. Cards with no x and y were placed left to right in wire order. History file %s." % (len(cs), len(r["added"]), len(r["replaced"]), r["cards"], r.get("history")) + check_brief(list(r["added"]) + list(r["replaced"]))
 
 def save_addon(a):
     r = need(*call("POST", "addon", {"id": a.get("id"), "name": a.get("name"), "text": a.get("text")}))
@@ -138,6 +168,11 @@ def list_test_targets(a):
 def save_tests(a):
     r = need(*call("POST", "tests/save", {"tests": a.get("tests"), "unsure": a.get("unsure") or []}))
     return "Saved %d tests (%s). %d unsure notes kept. Tests of cards that were not in this call were kept." % (r["saved"], ", ".join("%s: %d" % (k, v) for k, v in r["per_card"].items()), r["unsure"])
+
+def answer_dispute(a):
+    body = {k: a.get(k) for k in ("id", "action", "why", "replacement") if a.get(k) is not None}
+    r = need(*call("POST", "tests/dispute/answer", body))
+    return ("The test %s is withdrawn%s. The user will see that it was removed and both reasons." % (r["id"], (" and the corrected test %s is saved in its place" % r["replaced_by"]) if r.get("replaced_by") else "")) if r.get("action") == "withdraw" else "The test %s is kept. It stays disputed and waits for the user, with your line beside the builder's." % r["id"]
 
 def read_failures(a):
     return fit(need(*call("GET", "tests/failures")), "failing", a.get("start") if isinstance(a.get("start"), int) else 0, "Fix the ones shown first, then call read_failures again with start {next} for the rest.")
@@ -164,6 +199,13 @@ def get_job_for_tests(a):
     return out({"title": r.get("title"), "the_users_own_words": r.get("request") or "(the user did not write a description for this job)", "things_the_job_does": [{"name": t.get("name"), "line": t.get("line")} for t in (r.get("plan") or {}).get("things") or []],
                 "source": r.get("source"), "source_note": "The builder can read this folder (never change it). You cannot: you see the job only through these tools." if r.get("source") else "This job has no source folder.", "model": r.get("model"), "window": r.get("window")})
 
+def list_functions(a):
+    r = need(*call("GET", "tools/index")); start = a.get("start") if isinstance(a.get("start"), int) else 0
+    d = {"file": r.get("file"), "lines": r.get("lines"), "defined_twice": r.get("defined_twice") or [], "entries": r.get("entries") or []}
+    for k in ("note", "error"):
+        if r.get(k): d[k] = r[k]
+    return fit(d, "entries", start, "Call list_functions again with start {next} for the rest.")
+
 def check_job(a):
     r = need(*call("GET", "check"))
     d = {"summary": r["summary"], "problems": r["problems"], "warnings": r["warnings"], "notes": r["notes"]}
@@ -175,24 +217,25 @@ CARD = {"type": "object", "description": "A full card as saved in the tree (see 
 TOOLS = [
     ("list_cards", "List the cards: id, name, kind and, for cards the local model answers, their measured tokens and the model's window. A very long list is cut: the reply says where to go on (start).", {"type": "object", "properties": {"start": {"type": "integer", "description": "How many cards to skip, to go on after a cut reply."}}}, list_cards),
     ("get_card", "Read one card exactly as it is saved.", {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}, get_card),
-    ("save_card", "Add a card, or replace the card with the same id. The old tree is kept in history. The card needs an id and a label.", {"type": "object", "properties": {"card": CARD}, "required": ["card"]}, save_card),
+    ("save_card", "Add a card, or replace the card with the same id. The old tree is kept in history. The card needs an id and a label. The reply also gives the job check for the saved card: its own problems and whether the whole job is clean.", {"type": "object", "properties": {"card": CARD}, "required": ["card"]}, save_card),
     ("delete_card", "Delete one card and the wires that lead to it.", {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}, delete_card),
     ("measure", "Count the tokens of one card (or all written cards) with the local model.", {"type": "object", "properties": {"card": {"type": "string", "description": "Card id; leave out to measure all."}}}, measure),
-    ("test_card", "Run one written LLM card once on the local model with the values you give, and return its answer, tokens, seconds and whether the answer was in the right form.",
-     {"type": "object", "properties": {"card": {"type": "string"}, "values": {"type": "object", "description": "Slot name to text.", "additionalProperties": {"type": "string"}}, "request": {"type": "string", "description": "The request text, for a card fed by an input card."}}, "required": ["card"]}, test_card),
+    ("test_card", "Run one written LLM card on the local model and return its answer, tokens, seconds and whether the answer was in the right form. To try several inputs, give inputs (up to 8, each with values and request): one call returns one line per input (answer, form ok, seconds), so test a card with one call.",
+     {"type": "object", "properties": {"card": {"type": "string"}, "values": {"type": "object", "description": "Slot name to text.", "additionalProperties": {"type": "string"}}, "request": {"type": "string", "description": "The request text, for a card fed by an input card."}, "inputs": {"type": "array", "maxItems": 8, "items": {"type": "object", "properties": {"values": {"type": "object", "additionalProperties": {"type": "string"}}, "request": {"type": "string"}}}, "description": "Up to 8 inputs for this card, run one after another; use instead of values and request."}}, "required": ["card"]}, test_card),
     ("get_job", "The job's facts: title, first card, the source folder (read-only) if it has one, the local model, its window and the token budget per card, the number of cards, the add-ons and the saved list.", {"type": "object", "properties": {}}, get_job),
     ("set_job", "Set the job's title and/or its first card (the card the run starts at). Give at least one.", {"type": "object", "properties": {"title": {"type": "string"}, "start": {"type": "string", "description": "A card id."}}}, set_job),
     ("save_plan", "Save the list of things this job does (replaces the earlier list). Each thing: name (the user's words), line (one plain line), touches (exactly one of: reads only, changes files here, acts outside, needs eyes), optional note.",
      {"type": "object", "properties": {"things": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "line": {"type": "string"}, "touches": {"type": "string", "enum": ["reads only", "changes files here", "acts outside", "needs eyes"]}, "note": {"type": "string"}}, "required": ["name", "line", "touches"]}}}, "required": ["things"]}, save_plan),
     ("mark_built", "Mark one thing in the saved list as built, by its name or id, once you have built, checked and tested it.", {"type": "object", "properties": {"name": {"type": "string"}, "id": {"type": "string"}}}, mark_built),
-    ("save_cards", "Add or replace many cards in ONE save (one history file). Same rules as save_card. A card with no x and y is placed on the canvas for you, left to right in wire order, one row per path. The list of paths (skills) is kept in step for you.",
+    ("save_cards", "Add or replace many cards in ONE save (one history file). Same rules as save_card. A card with no x and y is placed on the canvas for you, left to right in wire order, one row per path. The list of paths (skills) is kept in step for you. The reply also gives the job check for the saved cards: their own problems and whether the whole job is clean, so you need not call check_job after every save.",
      {"type": "object", "properties": {"cards": {"type": "array", "items": CARD}}, "required": ["cards"]}, save_cards),
     ("save_addon", "Add or replace an add-on (long standing context cards can attach): id, name and text. Its token count is measured for you.", {"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "text": {"type": "string"}}, "required": ["id", "name", "text"]}, save_addon),
     ("delete_addon", "Delete an add-on and take it off every card that attached it.", {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}, delete_addon),
-    ("check_job", "Read the job without running anything and list what is wrong in plain words (an empty problems list is clean), plus warnings and notes such as tool steps that have not run yet.", {"type": "object", "properties": {}}, check_job),
+    ("check_job", "Read the job without running anything and list what is wrong in plain words (an empty problems list is clean), plus warnings and notes such as tool steps that have not run yet. Saving cards already returns the check for them; call this once before mark_built.", {"type": "object", "properties": {}}, check_job),
     ("read_log", "Read the newest rows of the log book (every model call with tokens and seconds).", {"type": "object", "properties": {"limit": {"type": "integer"}}}, read_log),
 ]
 TOOLS += [
+    ("list_functions", "An index of the job's tools.py without opening it: every top-level function, class and constant with its line range (first and last line) and the first line of its docstring or comment, plus the names defined twice. Never read tools.py whole: call this, then read only the lines you need, and pick new names that are not in this list.", {"type": "object", "properties": {"start": {"type": "integer", "description": "How many entries to skip, to go on after a cut reply."}}}, list_functions),
     ("save_sample", "Save one made-up sample file for a tool step, in the job's samples folder for that card. kind xlsx: give sheets [{name, rows: [[cell, ...], ...]}] (a cell is text, a number, true/false or null) and a file name ending in .xlsx. "
      "kind docx: give paragraphs [text, ...] and a name ending in .docx. kind text (the default for other names): give text; the name ends in .txt, .csv, .json, .md and the like. file is a name inside the card's sample folder (a/b.csv is fine; .. and absolute paths are refused). "
      "Samples are made-up data only. Then record the sample on the card (samples field) with save_card.",
@@ -208,6 +251,8 @@ TOOLS_TESTS = [
     ("get_job", "What the job is: its title, the list of things it does (names and lines), the source folder (read-only) and the local model's window. It does not show how the cards are worded.", {"type": "object", "properties": {}}, get_job_for_tests),
     ("list_test_targets", "Without cards: a short index of every card to test (id, name, kind, whether it needs tests, how many current tests it has), no detail. With cards (a list of card ids): those cards in full; ask for exactly the ids you were given, and if the reply says some were left out, ask again for those. Each full card is an interface. A card a small local model answers: what it is for, what it is given, how it must answer. A tool step (kind 'runs a tool'): its plain line, what the tool does, its slots, the statuses it can return, what it hands on and its samples (name, note, files, and starts_with_saved_work_files: the files that are already in the work folder when the tool starts). Plus interface_hash and needs_tests.", {"type": "object", "properties": {"cards": {"type": "array", "items": {"type": "string"}, "description": "The card ids to show in full."}}}, list_test_targets),
     ("read_sample", "Read one sample file of a tool step as plain text: a .xlsx as its cells (row by row), a .docx as its paragraphs, anything else as its text (cut to a cap). Use the file names from the tool step's samples. When the file starts in the work folder in a sample, the reply says so.", {"type": "object", "properties": {"card": {"type": "string", "description": "The tool step's id."}, "file": {"type": "string"}}, "required": ["card", "file"]}, read_sample),
+    ("answer_dispute", "Only when your message asks you to: answer the builder's dispute of one of YOUR tests. action withdraw: you agree the test was wrong (it expected something the interface does not promise, or broke a rule of the test harness); the test is taken out and kept in the records as withdrawn with both reasons. You may add replacement: one corrected test for the same case, in the same form as a test in save_tests (the card is the same one); the card's other tests stay as they are. action keep: the interface does promise what the test expects; the test stays and the user decides. why: one plain line, shown beside the builder's reason.",
+     {"type": "object", "properties": {"id": {"type": "string", "description": "The test id given in your message."}, "action": {"type": "string", "enum": ["withdraw", "keep"]}, "why": {"type": "string"}, "replacement": {"type": "object", "additionalProperties": True, "description": "Optional, with withdraw: one corrected test."}}, "required": ["id", "action", "why"]}, answer_dispute),
     ("save_tests", "Save tests. Each: card (target id), name, why, and for a card the model answers: request, values (slot name to text), expect; for a tool step: sample (a sample's name or null), slots (overrides, slot name to text), expect (see your instructions). Tests of every card that appears in the call are replaced; others are kept. unsure: [{card, reason}] for cases you could not decide; a note is saved even when its card has fewer tests than the minimum (or none), and tests may be an empty list in a call of notes alone. A bad call saves nothing and returns the list of what is wrong.",
      {"type": "object", "properties": {"tests": {"type": "array", "items": {"type": "object", "additionalProperties": True}}, "unsure": {"type": "array", "items": {"type": "object", "additionalProperties": True}}}, "required": ["tests"]}, save_tests),
 ]

@@ -5,6 +5,7 @@
 import ast, itertools, json, math, os, re, threading, time
 import runner as R
 import assemble as A
+import steps as ST
 
 _TMP = itertools.count()
 def atomic_write_text(path, text):
@@ -143,6 +144,26 @@ def repeated_names(text):
         for nm in names: seen.setdefault(nm, []).append(n.lineno)
     return sorted((nm, lines) for nm, lines in seen.items() if len(lines) > 1)
 
+def index_tools(text):
+    """-> (entries, repeated, error): every top-level function, class and constant of tools.py read with ast, never run. An entry is {name, kind (function, class or constant), lines [first, last], about}:
+    about is the first line of the docstring, else the comment on the line above or at the end of the first line. repeated: the names defined more than once, with their lines (see repeated_names)."""
+    try: tree = ast.parse(text)
+    except SyntaxError as e: return [], [], "tools.py has a syntax error on line %s: %s" % (e.lineno, e.msg)
+    src = text.splitlines(); out = []
+    def comment(first):
+        m = re.search(r"\s#\s*(.*)$", src[first - 1]) if 0 < first <= len(src) else None
+        above = src[first - 2].strip() if first >= 2 and first - 2 < len(src) else ""
+        return m.group(1).strip() if m else above.lstrip("#").strip() if above.startswith("#") else ""
+    for n in tree.body:
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)): names = [n.name]; kind = "class" if isinstance(n, ast.ClassDef) else "function"
+        elif isinstance(n, ast.Assign): names = [t.id for t in n.targets if isinstance(t, ast.Name)]; kind = "constant"
+        elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name): names = [n.target.id]; kind = "constant"
+        else: continue
+        first = min([n.lineno] + [d.lineno for d in getattr(n, "decorator_list", [])]); doc = ast.get_docstring(n) if kind != "constant" else None
+        about = (doc or "").strip().splitlines()[0].strip() if doc and doc.strip() else comment(first)
+        for nm in names: out.append({"name": nm, "kind": kind, "lines": [first, getattr(n, "end_lineno", n.lineno)], "about": about[:160]})
+    return out, [{"name": nm, "lines": lines} for nm, lines in repeated_names(text)], None
+
 def read_tools(text):
     """-> (functions, error). functions: name -> {ok_args, statuses (set), unreadable (bool), returns (count), keys (set or None)}"""
     try: tree = ast.parse(text)
@@ -182,6 +203,62 @@ def TK_path_like(v):
     return bool(re.search(r"^[^\s]+\.[A-Za-z][A-Za-z0-9]{0,4}$", v))
 
 def catch_all(w): return (w.get("when") or "").startswith(("anything else", "other"))
+
+def _whole_ok(x, low, high=None):
+    if isinstance(x, float) and x.is_integer(): x = int(x)
+    return isinstance(x, int) and not isinstance(x, bool) and x >= low and (high is None or x <= high)
+
+def fills_problems(b, label):
+    """what is wrong with `fields` (a write card that fills several fields) and `lines` (a write card whose answer may have several lines), in plain words"""
+    P = []; k = R.card_kind(b)
+    if "fields" in b:
+        fs = b["fields"]
+        if k != "write": P.append("%s has fields, but only a write card can fill fields." % label)
+        elif not isinstance(fs, list) or not fs: P.append("%s: fields must be a list with at least one field." % label)
+        else:
+            seen = set()
+            for n, f in enumerate(fs, 1):
+                if not isinstance(f, dict): P.append("%s: field %d is not an object." % (label, n)); continue
+                nm = f.get("name"); tag = "%s: the field %s" % (label, json.dumps(nm) if isinstance(nm, str) and nm.strip() else "number %d" % n)
+                if not isinstance(nm, str) or not nm.strip(): P.append("%s has no name." % tag)
+                else:
+                    if nm.strip().startswith("_"): P.append("%s starts with an underscore; such a name is never handed on." % tag)
+                    if nm.strip() in seen: P.append("%s is named twice." % tag)
+                    seen.add(nm.strip())
+                kd = f.get("kind")
+                if kd not in A.FIELD_KINDS: P.append("%s needs a kind: one of %s." % (tag, ", ".join(A.FIELD_KINDS)))
+                if kd == "choice":
+                    ch = f.get("choices")
+                    if not (isinstance(ch, list) and ch and all(isinstance(c, str) and c.strip() for c in ch)): P.append("%s is a choice but has no choices (a list of short texts)." % tag)
+                    elif len({c.strip() for c in ch}) != len(ch): P.append("%s lists a choice twice." % tag)
+                if not (isinstance(f.get("means"), str) and f["means"].strip()): P.append("%s has no means: one plain line saying what belongs in it." % tag)
+                if "optional" in f and not isinstance(f["optional"], bool): P.append("%s has optional set to %s; it must be true or false." % (tag, json.dumps(f["optional"])))
+                if "maxWords" in f and not _whole_ok(f["maxWords"], 1): P.append("%s has maxWords set to %s; it must be a whole number of 1 or more." % (tag, json.dumps(f["maxWords"])))
+            for g in b.get("gives") or []:
+                if g not in seen: P.append("%s gives %s, which is not one of its fields." % (label, json.dumps(g)))
+    if "lines" in b:
+        if k != "write": P.append("%s has lines, but only a write card can have lines." % label)
+        elif isinstance(b.get("fields"), list) and b["fields"]: P.append("%s has both fields and lines; a card that fills fields has one line for each field." % label)
+        elif not _whole_ok(b["lines"], 1, 12): P.append("%s has lines set to %s; it must be a whole number from 1 to 12." % (label, json.dumps(b["lines"])))
+    return P
+
+def back_path_cards(adj, byid, b):
+    """for an @each card: how many cards a run walks to come back to it from its item wire (the card itself counted), or None when no route leads back"""
+    wire = next((w for w in wires(b) if w.get("when") == "item"), None)
+    if not wire or wire.get("to") not in byid: return None
+    me = b.get("id"); dist = {wire["to"]: 1}; q = [wire["to"]]
+    while q:
+        v = q.pop(0)
+        if v == me: return dist[v]
+        for w in adj.get(v, []):
+            if w not in dist: dist[w] = dist[v] + 1; q.append(w)
+    return None
+
+def means_missing(ws):
+    """the status words of a tool step's wires that carry no `means` (one plain line saying when the tool gives that status and whether it wrote anything); the catch-all wire and done_by_user need none"""
+    return [str(w.get("when")) for w in ws if str(w.get("when") or "").strip() and not catch_all(w) and w.get("when") != "done_by_user" and not str(w.get("means") or "").strip()]
+
+SAVED_WITH_MEANS = "claude-2"   # the editedBy mark of a card saved through the builder's save_card or save_cards from the version that asks every tool wire for its means
 
 def check_tree(T, tools_text, window, budget, ran_ids):
     """-> {problems, warnings, notes, summary}. Runs nothing. ran_ids: card ids that appear in the job's log book."""
@@ -239,6 +316,7 @@ def check_tree(T, tools_text, window, budget, ran_ids):
             if a not in pk: P.append("%s attaches the add-on %s, which does not exist." % (name(b), a))
         if k != "gate" and not ws: P.append("%s has no wire, so a run would stop there." % name(b))
         handed = set(b.get("gives") or [])
+        P.extend(fills_problems(b, name(b)))
         if k == "tool":
             tools_n += 1
             tn = (b.get("tool") or {}).get("name"); handed = None
@@ -247,7 +325,14 @@ def check_tree(T, tools_text, window, budget, ran_ids):
             elif once and not any((w.get("when") or "") == "done_by_user" or catch_all(w) for w in ws):
                 P.append('%s runs once ("once": "%s"), so it can come back as done_by_user (the user said an earlier try had finished). Give it a wire for done_by_user or an "anything else" wire.' % (name(b), once))
             if once in ("run", "job") and bid in no_stop: W.append('%s acts once ("once": "%s") with no stop before it: a route reaches it without passing a stop that asks the user. Put a stop (gate) before it, or say why none is needed.' % (name(b), once))
-            if not tn: P.append("%s is a tool step with no tool named." % name(b))
+            if tn and tn.startswith(ST.PREFIX):   # a ready-made step: its settings, slots and wires are checked against the table in steps.py
+                for p_ in ST.card_problems(b): P.append("%s: %s." % (name(b), p_))
+                if ST.known(tn): handed = set(b.get("gives") or []) | ST.value_keys(tn)
+                if tn == "@each":
+                    mi = (b.get("set") if isinstance(b.get("set"), dict) else {}).get("max_items", 20); back = back_path_cards(adj, byid, b); lim = int(R.load_settings().get("max_steps") or 200)
+                    if back is None: W.append("%s: its item wire never leads back to it, so only the first item is handled." % name(b))
+                    elif isinstance(mi, int) and not isinstance(mi, bool) and mi * back > lim: W.append("%s: %d items times %d cards in each round is %d steps, past the run's limit of %d (max_steps). Lower max_items or shorten the way round." % (name(b), mi, back, mi * back, lim))
+            elif not tn: P.append("%s is a tool step with no tool named." % name(b))
             elif tn.startswith("_"): P.append("%s names %s, which starts with an underscore, so it is a helper and not a tool." % (name(b), tn))
             elif tn not in fns:
                 if not terr: P.append("%s names the tool %s, which is not in tools.py." % (name(b), tn))
@@ -261,6 +346,8 @@ def check_tree(T, tools_text, window, budget, ran_ids):
                     for s in sorted(f["statuses"]):
                         if s not in have: P.append("%s uses %s, which can return \"%s\", but no wire says \"%s\" and there is no \"anything else\" wire." % (name(b), tn, s, s))
                 if f["keys"] is not None: handed = set(b.get("gives") or []) | f["keys"]
+            nomeans = [] if (tn and tn.startswith(ST.PREFIX)) else means_missing(ws)   # a ready-made step's statuses have fixed meanings (the table in steps.py)
+            if nomeans: (P if b.get("editedBy") == SAVED_WITH_MEANS else W).append('%s: the wire%s for the status%s %s %s no "means". Give every status of a tool a "means" (the plain line the test writer reads): when the tool gives it, and whether anything was written. Do it for the statuses for an empty, a missing and an unreadable input too.' % (name(b), "" if len(nomeans) == 1 else "s", "" if len(nomeans) == 1 else "es", ", ".join(json.dumps(x) for x in nomeans), "has" if len(nomeans) == 1 else "have"))
             if b.get("id") not in ran_ids: N.append("The tool step %s has not run yet." % name(b))
         elif k in ("pick", "write"):
             llm += 1
@@ -272,6 +359,7 @@ def check_tree(T, tools_text, window, budget, ran_ids):
                 elif budget and t > budget: W.append("%s is %d tokens%s, over the budget of %d per card." % (name(b), t, " (estimate)" if est else "", budget))
             if k == "pick" and b.get("pick") != "data" and len(ws) < 2: P.append("%s is an LLM pick with %d wire(s); it needs at least two." % (name(b), len(ws)))
             if handed is not None: handed |= {"Choice"} if b.get("pick") == "data" else ({"Text"} if k == "write" else set())
+            if k == "write" and A.fields_of(b) and handed is not None: handed = set(b.get("gives") or []) | {f["name"] for f in A.fields_of(b)}
         elif k == "gate":
             if not any((w.get("answer") or "").strip().lower() == "yes" for w in ws): P.append("The stop %s has no wire with the answer yes." % name(b))
             if not any((w.get("answer") or "").strip().lower() == "no" for w in ws): P.append("The stop %s has no wire with the answer no." % name(b))

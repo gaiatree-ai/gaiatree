@@ -129,11 +129,12 @@ try:
     def mk_tests(n):
         return [{"id": "w1-t%d" % i, "card": "w1", "name": "case %d" % i, "why": "", "request": "hello %d" % i, "values": {"Message": "hello %d" % i}, "expect": {"max_words": 12}, "hash": h, "saved": "2026-12-04T00:00:00"} for i in range(n)]
     def put_tests(n): TK.write_json(os.path.join(td, "tests.json"), {"tests": mk_tests(n), "unsure": []})
+    rs_seq = [500000]   # made-up result files are numbered in the order they are written (a number taken from the clock wrapped round about every 17 minutes and then put a newer file before an older one)
     def put_results(outcomes, fp_of=None):
-        tests = TK.load(td)["tests"]; rows = []
+        tests = TK.load(td)["tests"]; rows = []; rs_seq[0] += 1
         for t, o in zip(tests, outcomes):
             rows.append({"id": t["id"], "card": t["card"], "outcome": o, "answer": "ok", "reason": "", "fp": (fp_of or (lambda t: TK.fingerprint(T2(), A.block_by(T2(), "w1"), t)))(t)})
-        TK.write_json(os.path.join(td, "results", "20261204-%06d.json" % int(time.time() * 1000 % 999999)), {"t": "2026-12-04T10:00:00", "totals": {}, "results": rows})
+        TK.write_json(os.path.join(td, "results", "20261204-%06d.json" % rs_seq[0]), {"t": "2026-12-04T10:00:00", "totals": {}, "results": rows})
     def T2(): return api("GET", jp(jid, "tree"))[1]
     shutil.rmtree(os.path.join(td, "results"), ignore_errors=True)
     put_tests(3); v = validity(); check("3 three tests: not validated, fewer than 8", v["state"] == "not_validated" and "fewer than 8" in v["label"], v)

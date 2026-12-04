@@ -48,12 +48,72 @@ def opt_line(T, n, i):
     d = n.get("when") or (t.get("playbook") if t and t.get("kind") == "path" else "") or ""
     return L[i] + ") " + next_label(T, n) + (" - " + d if d else "")
 
+# ---------- a write card that fills several fields ("LLM fills"): a write card with `fields`
+FIELD_KINDS = ("text", "number", "date", "choice", "yesno")
+FIELDS_END = "Answer with a JSON object that has these fields only. When the text does not say what an optional field asks for, leave that field empty (null) and never guess."
+
+def _whole(x, default, low=1, high=None):
+    """a whole number from the card (not a flag, not text), else the default; below low or above high it is the default too"""
+    if isinstance(x, float) and x.is_integer(): x = int(x)
+    if isinstance(x, bool) or not isinstance(x, int) or x < low or (high is not None and x > high): return default
+    return x
+
+def fields_of(card):
+    """the fields of a write card that fills several fields, cleaned: [{name, kind, choices, maxWords, optional, means}]. [] for any other card.
+    A kind that is not one of FIELD_KINDS is read as text (check_tree reports it)."""
+    raw = card.get("fields")
+    if card.get("type") != "write" or not isinstance(raw, list): return []
+    out = []
+    for f in raw:
+        if not isinstance(f, dict) or not isinstance(f.get("name"), str) or not f["name"].strip(): continue
+        k = f.get("kind") if f.get("kind") in FIELD_KINDS else "text"
+        ch = [c.strip() for c in f.get("choices") or [] if isinstance(c, str) and c.strip()] if isinstance(f.get("choices"), list) else []
+        out.append({"name": f["name"].strip(), "kind": k, "choices": ch, "maxWords": _whole(f.get("maxWords"), 12), "optional": f.get("optional") is True, "means": str(f.get("means") or "").strip()})
+    return out
+
+def lines_of(card):
+    """how many lines a write card's answer may have (1 to 12, default 1); a card that fills fields has no lines"""
+    if card.get("type") != "write" or fields_of(card): return 1
+    return _whole(card.get("lines"), 1, 1, 12)
+
+def field_form(f):
+    """a field's form in plain words, as the model is told it"""
+    k = f["kind"]
+    if k == "number": s = "a number"
+    elif k == "date": s = "a date written as YYYY-MM-DD"
+    elif k == "choice": s = "exactly one of: " + ", ".join(f["choices"])
+    elif k == "yesno": s = "yes or no"
+    else: s = "one line of text, at most %d words" % f["maxWords"]
+    return s + (" (optional)" if f["optional"] else "")
+
+def fields_text(card):
+    """the generated block that lists a card's fields: one line per field, then one fixed sentence. Only the card's own words and these few fixed ones."""
+    fs = fields_of(card)
+    return NL.join(["%s: %s - %s" % (f["name"], field_form(f), f["means"]) for f in fs] + [FIELDS_END])
+
+def fields_schema(card):
+    """the object schema the model server is asked to force: every field is a key; an optional one may also be null"""
+    props = {}
+    for f in fields_of(card):
+        k = f["kind"]
+        t = {"number": "number", "yesno": "string"}.get(k, "string")
+        p = {"type": [t, "null"] if f["optional"] else t}
+        if k == "choice": p["enum"] = f["choices"] + ([None] if f["optional"] else [])
+        elif k == "yesno": p["enum"] = ["yes", "no"] + ([None] if f["optional"] else [])
+        props[f["name"]] = p
+    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+
+def fills_room(card):
+    """answer room for a card that fills fields when the card sets none: 24, plus per field 2 tokens for each allowed word of a text and 10 for any other kind"""
+    return 24 + sum(2 * f["maxWords"] if f["kind"] == "text" else 10 for f in fields_of(card))
+
 def parts(T, card):
     """Fixed parts of a written card, in the order they are sent."""
     out = []
     rules = [r for r in card.get("rules") or [] if r and r.strip()]
     if rules: out.append({"key": "rules", "label": "Rules for the LLM", "text": NL.join(rules)})
     out.append({"key": "instruction", "label": "This card's instruction", "text": card["label"] + NL + card["instruction"]})
+    if fields_of(card): out.append({"key": "fields", "label": "Fields to fill (made from the card)", "text": fields_text(card)})
     for p in addons(T, card):
         if p.get("text"): out.append({"key": "addon", "label": p["name"] + " (add-on)", "text": p["name"] + ":" + NL + p["text"]})
     nxt = [n for n in card.get("next") or [] if n]
@@ -135,7 +195,7 @@ def prepare_sent(slots, input_cap, lines, values, request_text, on_cut=None):
 
 def answer_room(card):
     """the tokens left for the answer: the card's answerRoom, else the same default the engine asks with (60 for a card that writes, 8 for one that picks)"""
-    return int(card.get("answerRoom") or (60 if card.get("type") == "write" else 8))
+    return int(card.get("answerRoom") or (fills_room(card) if fields_of(card) else 60 if card.get("type") == "write" else 8))
 
 def estimate(T, card):
     """Token estimate for a written LLM card: {"fixed", "room", "answer", "total"}. None for a card that is not written."""

@@ -425,6 +425,20 @@ function optLine(b, n, i) {
   return String.fromCharCode(97 + i) + ") " + nextLabel(n) + (d ? " - " + d : "");
 }
 function listsNext(b) { return b.type !== "write" && b.pick !== "data"; }
+// a write card with fields is an "LLM fills" card: the model answers once with every field
+function isFills(b) { return b.type === "write" && arr(b.fields).length > 0; }
+function kindText(b) { return isFills(b) ? "LLM fills" : TYPES[kindOf(b)]; }
+function fieldForm(f) {
+  var k = f && f.kind, s;
+  if (k === "number") s = "a number";
+  else if (k === "date") s = "a date written as YYYY-MM-DD";
+  else if (k === "choice") s = "exactly one of: " + arr(f.choices).join(", ");
+  else if (k === "yesno") s = "yes or no";
+  else s = "one line of text, at most " + (Number(f && f.maxWords) > 0 ? Number(f.maxWords) : 12) + " words";
+  return s + (f && f.optional === true ? " (optional)" : "");
+}
+function fieldLines(b) { return arr(b.fields).filter(function (f) { return f && f.name; }).map(function (f) { return f.name + " - " + fieldForm(f) + (f.means ? " - " + f.means : ""); }); }
+function filledText(o) { return Object.keys(o || {}).map(function (k) { return k + " = " + (o[k] === "" ? "(empty)" : o[k]); }).join("; "); }
 
 // ---------- loading
 function loadJobs() {
@@ -666,7 +680,7 @@ function answerLabel(e, g) {
 }
 function rowNode(r) {
   var e = r.e, l = e.llm;
-  var res = String(e.result == null ? "" : e.result) + (e.next ? "  ->  " + e.next : "") + (e.note ? "  (" + e.note + ")" : "");
+  var res = String(e.fields ? filledText(e.fields) : e.result == null ? "" : e.result) + (e.next ? "  ->  " + e.next : "") + (e.note ? "  (" + e.note + ")" : "");
   return h("button", { class: "trow" + (S.selStep === r.i ? " sel" : ""), onclick: function () { selectStep(r.i); } },
     h("span", { class: "lb", text: e.label || "(end)" }), h("span", { class: "rs", text: res.trim() }),
     h("span", { class: "tk", text: l ? fmt(l.in) + " in, " + fmt(l.out) + " out, " + fmt(l.seconds) + " s" : "" }));
@@ -885,6 +899,13 @@ function loopNodes(L) {
       if (g.reply) nr.push(replyNode(g.reply));
       arr(g.steps).forEach(function (x) { nr.push(h("div", { class: "cstep" }, h("span", { text: x.text }), x.detail ? h("small", { text: x.detail }) : null)); });
       out.push(foldNode(k + i, arr(g.changed).length ? "Claude made " + g.changed.length + (g.changed.length === 1 ? " card" : " cards") + " say what the tests could not tell: " + g.changed.join(", ") : "Claude read " + g.notes + (g.notes === 1 ? " note" : " notes") + " the tests could not decide and changed no cards", nr));
+    } else if (g.kind === "disputes") {
+      var dr = [];
+      if (g.reply) dr.push(replyNode(g.reply));
+      arr(g.withdrawn).forEach(function (x) { dr.push(h("div", { class: "cstep" }, h("span", { text: "Withdrawn by the test writer: " + x }))); });
+      arr(g.kept).forEach(function (x) { dr.push(h("div", { class: "cstep" }, h("span", { text: "Kept by the test writer (you decide): " + x }))); });
+      arr(g.unanswered).forEach(function (x) { dr.push(h("div", { class: "cstep" }, h("span", { text: "Not answered (you decide): " + x }))); });
+      out.push(foldNode(k + i, "The test writer read " + g.asked + (g.asked === 1 ? " disputed test: " : " disputed tests: ") + arr(g.withdrawn).length + " withdrawn, " + (g.asked - arr(g.withdrawn).length) + " left for you", dr));
     } else if (g.kind === "fix") {
       var fr = [];
       if (g.reply) fr.push(replyNode(g.reply));
@@ -894,7 +915,7 @@ function loopNodes(L) {
   });
   var sg = L.stage;
   if (L.state === "running") {
-    var t = !sg ? "Working" : sg.name === "writing" ? "Writing tests - a separate pass that has not seen the cards" : sg.name === "answering" ? "Claude is making cards say what the tests could not tell - " + (sg.notes || 0) + ((sg.notes || 0) === 1 ? " note" : " notes") : sg.name === "testing" ? "Testing on your model - " + (sg.done || 0) + " of " + (sg.total || 0) : "Fixing - round " + L.round + " of " + L.fix_rounds;
+    var t = !sg ? "Working" : sg.name === "writing" ? "Writing tests - a separate pass that has not seen the cards" : sg.name === "answering" ? "Claude is making cards say what the tests could not tell - " + (sg.notes || 0) + ((sg.notes || 0) === 1 ? " note" : " notes") : sg.name === "reviewing" ? "The test writer is reading the tests the builder disputed - " + (sg.disputes || 0) + ((sg.disputes || 0) === 1 ? " test" : " tests") : sg.name === "testing" ? "Testing on your model - " + (sg.done || 0) + " of " + (sg.total || 0) : "Fixing - round " + L.round + " of " + L.fix_rounds;
     out.push(workingNode(t)); return out;
   }
   var rounds = arr(L.stages).filter(function (g) { return g.kind === "round"; }), last = rounds[rounds.length - 1], end = h("div", { class: "lend" }), pc = L.passes + (L.passes === 1 ? " Claude pass, " : " Claude passes, ") + money(L.cost) + ".";
@@ -910,7 +931,7 @@ function loopNodes(L) {
   var ds = arr(L.disputes);
   if (ds.length) end.appendChild(h("div", { text: ds.length + (ds.length === 1 ? " test is disputed" : " tests are disputed") }));
   ds.forEach(function (x) {
-    end.appendChild(h("div", { class: "dsp" }, h("div", null, h("b", { text: x.card_name + " - " + x.name })), h("div", { class: "mute", text: "The builder says: " + fmt(x.why) }),
+    end.appendChild(h("div", { class: "dsp" }, h("div", null, h("b", { text: x.card_name + " - " + x.name })), h("div", { class: "mute", text: "The builder says: " + fmt(x.why) }), x.writer_why ? h("div", { class: "mute", text: "The test writer says: " + fmt(x.writer_why) }) : null,
       h("div", { class: "row" }, h("button", { class: "btn", text: "Accept (drop the test)", onclick: function () { resolveDispute(x.id, "accept"); } }), h("button", { class: "btn", text: "Reject (it counts again)", onclick: function () { resolveDispute(x.id, "reject"); } }))));
   });
   out.push(end); return out;
@@ -1275,7 +1296,7 @@ function cardEl(b, num) {
   if (b.playbook) d.appendChild(h("p", { class: "play", style: "margin:0", text: b.playbook }));
   if (kind !== "path" && kind !== "input") {
     var tg = h("div", { class: "chips" });
-    tg.appendChild(h("span", { class: "who" + (kind === "gate" ? " you" : ""), text: TYPES[kind] }));
+    tg.appendChild(h("span", { class: "who" + (kind === "gate" ? " you" : ""), text: kindText(b) }));
     if (r && !r.written && kind !== "gate") tg.appendChild(h("span", { class: "who warn", text: "not written yet" }));
     if (r && r.written && r.tests) { var tm = r.tests; tg.appendChild(h("span", { class: "who" + (tm.total && tm.ran && tm.pass < tm.total ? " warn" : ""), text: !tm.total ? "no tests" : "tests " + (tm.ran ? tm.pass : "?") + "/" + tm.total })); }
     if (kind === "tool" && S.check && arr(S.check.not_run_yet).indexOf(b.id) >= 0) tg.appendChild(h("span", { class: "who warn", text: "not run yet" }));
@@ -1287,10 +1308,10 @@ function cardEl(b, num) {
     d.appendChild(ta);
   }
   if (kind !== "path" && kind !== "input" && kind !== "gate") {
-    var ts = h("div", { class: "slot" }, h("span", { class: "cap", text: "Tool" }), h("div", { class: "chips" }, h("span", { class: b.tool ? "who mono" : "who", text: b.tool && b.tool.name ? b.tool.name : kind === "tool" ? "None picked yet" : "None. It thinks and writes" })));
+    var ts = h("div", { class: "slot" }, h("span", { class: "cap", text: "Tool" }), h("div", { class: "chips" }, h("span", { class: b.tool ? "who mono" : "who", text: isReadyCard(b) ? "Ready-made step: " + readyTitle(b) : b.tool && b.tool.name ? b.tool.name : kind === "tool" ? "None picked yet" : "None. It thinks and writes" })));
     d.appendChild(ts);
   }
-  if (kind === "tool") d.appendChild(samplesNode(b));
+  if (kind === "tool") d.appendChild(isReadyCard(b) ? readyStepNode(b) : samplesNode(b));
   if (kind !== "input") {
     var cs = h("div", { class: "slot" }), chips = h("div", { class: "chips" });
     cs.appendChild(h("span", { class: "cap", text: kind === "path" ? "Context for every step on this path" : arr(b.slots).length ? "Slots" : "Context" }));
@@ -1341,6 +1362,17 @@ function cardEl(b, num) {
   return d;
 }
 // the samples a tool step was built with: made-up inputs the tool is tested on (the files are in the job's samples folder)
+function isReadyCard(b) { return !!(b && b.tool && typeof b.tool.name === "string" && b.tool.name.charAt(0) === "@"); }
+function readyTitle(b) { var r = repOf(b.id); return r && r.ready && r.ready.title ? r.ready.title : String(b.tool && b.tool.name || "").replace(/^@/, "").replace(/_/g, " "); }
+function readyLines(b) { var r = repOf(b.id); return r && r.ready ? arr(r.ready.settings).map(function (s) { return s.label + ": " + s.value; }) : []; }
+function readyStepNode(b) {
+  var box = h("div", { class: "slot" }), ls = readyLines(b);
+  box.appendChild(h("span", { class: "cap", text: "Ready-made step: " + readyTitle(b) }));
+  box.appendChild(h("div", { class: "mute", text: "Already tested with the program, so it needs no samples." }));
+  if (!ls.length) box.appendChild(h("div", { class: "chips" }, h("span", { class: "who", text: "No settings yet" })));
+  else ls.forEach(function (x) { box.appendChild(h("div", { class: "smp" }, h("span", { text: x }))); });
+  return box;
+}
 function samplesNode(b) {
   var box = h("div", { class: "slot" }), sm = arr(b.samples).filter(function (x) { return x && x.name; });
   box.appendChild(h("span", { class: "cap", text: "Samples" }));
@@ -1500,8 +1532,11 @@ function thisPane(b) {
     row(w, "Next steps", arr(b.next).map(function (n) { return n ? (n.when ? n.when + " -> " : "") + nextLabel(n) : ""; }));
     box.appendChild(w); return box;
   }
-  row(w, "Type", [TYPES[kind] + (b.pick === "data" ? " (picks an item from a list)" : "")]);
-  if (b.tool) row(w, "Tool", [b.tool.name + (b.tool.does ? " - " + b.tool.does : "")]);
+  row(w, "Type", [kindText(b) + (b.pick === "data" ? " (picks an item from a list)" : "")]);
+  if (isFills(b)) row(w, "Fields", fieldLines(b));
+  else if (kind === "write" && Number(b.lines) > 1) row(w, "Lines", ["The answer may have up to " + Number(b.lines) + " lines."]);
+  if (b.tool) row(w, "Tool", [isReadyCard(b) ? "Ready-made step: " + readyTitle(b) : b.tool.name + (b.tool.does ? " - " + b.tool.does : "")]);
+  if (isReadyCard(b)) row(w, "Settings", readyLines(b).length ? readyLines(b) : ["None set."]);
   if (arr(b.slots).length) row(w, "Slots", arr(b.slots).map(function (s) { return s ? s.name + " - " + slotWho(s) : ""; }));
   if (arr(b.gives).length) row(w, "Hands on", [arr(b.gives).join(", ")]);
   if (arr(b.attach).length) row(w, "Add-ons", arr(b.attach).map(function (id) { var p = pkgBy(id); return p ? p.name : id; }));
@@ -1552,7 +1587,7 @@ function testBox(b, r) {
     else if (o.error) out.appendChild(h("div", { class: "note", style: "padding:0", text: o.error }));
     else if (o.event) {
       var l = o.event.llm;
-      out.appendChild(h("div", { class: "lbl", text: "Answer" })); out.appendChild(h("pre", { text: o.event.result }));
+      out.appendChild(h("div", { class: "lbl", text: "Answer" })); out.appendChild(h("pre", { text: o.event.fields ? filledText(o.event.fields) : o.event.result }));
       out.appendChild(h("div", { class: "facts" }, h("span", { text: fmt(l.in) + " in, " + fmt(l.out) + " out, " + fmt(l.seconds) + " s" }), h("span", { text: l.form_ok ? "form ok" : "wrong form" })));
     }
   }
@@ -1567,6 +1602,7 @@ function llmPane(b) {
   if (step && step.llm) {
     var l = step.llm;
     box.appendChild(h("div", { class: "facts" }, h("span", { text: "Text really sent in this step" }), h("span", { text: fmt(l.in) + " in, " + fmt(l.out) + " out, " + fmt(l.seconds) + " s" }), h("span", { text: l.form_ok ? "form ok" : "wrong form" })));
+    if (step.fields) { box.appendChild(h("div", { class: "lbl", text: "Fields filled" })); box.appendChild(h("pre", { text: filledText(step.fields) })); }
     box.appendChild(h("pre", { class: "llmbox", text: (l.sent_system || "") + (l.sent_user ? NL + NL + l.sent_user : "") }));
     return box;
   }
@@ -1602,7 +1638,7 @@ function editPane(b) {
     var ty = h("select"); [["pick", "LLM picks"], ["write", "LLM writes"], ["tool", "Tool step"], ["gate", "You decide (stop for your yes)"]].forEach(function (x) { ty.appendChild(h("option", { value: x[0], text: x[1] })); });
     ty.value = kind;
     ty.onchange = function () {
-      b.type = ty.value; if (ty.value !== "tool") delete b.tool; if (ty.value !== "pick") delete b.pick;
+      b.type = ty.value; if (ty.value !== "tool") delete b.tool; if (ty.value !== "pick") delete b.pick; if (ty.value !== "write") { delete b.fields; delete b.lines; }
       if ((ty.value === "pick" || ty.value === "write") && !b.answerRoom) b.answerRoom = ty.value === "write" ? 60 : 8;
       if (ty.value === "pick" || ty.value === "write") { b.rules = arr(b.rules); b.instruction = b.instruction || ""; }
       edited(true);
@@ -1624,13 +1660,23 @@ function editPane(b) {
     fld("How to answer", an);
     var ar = h("input", { type: "number", min: "1" }); var arDef = b.type === "write" ? 60 : 8; ar.value = b.answerRoom || arDef; ar.oninput = function () { b.answerRoom = Math.max(1, Number(ar.value) || arDef); touch(); renderCards(); };
     fld("Room for the answer (tokens)", ar);
+    if (isFills(b)) {
+      var fb = h("div", { class: "fld" }); fb.appendChild(h("span", { class: "lbl", text: "Fields (the model fills all of them in one answer)" }));
+      fieldLines(b).forEach(function (t) { fb.appendChild(h("div", { class: "mute", text: t })); });
+      fb.appendChild(h("div", { class: "btnnote", text: "The builder sets the fields. They are shown here and not edited." })); box.appendChild(fb);
+    } else if (kind === "write") {
+      var ln = h("input", { type: "number", min: "1", max: "12" }); ln.value = Number(b.lines) > 1 ? b.lines : 1;
+      ln.oninput = function () { var n = Math.max(1, Math.min(12, Math.floor(Number(ln.value)) || 1)); if (n > 1) b.lines = n; else delete b.lines; touch(); renderCards(); };
+      fld("Lines the answer may have (1 to 12; the word limit counts the whole answer)", ln);
+    }
   }
   if (kind === "tool") {
     var ts = h("select"); ts.appendChild(h("option", { value: "", text: "None picked yet" }));
     S.tools.forEach(function (t) { ts.appendChild(h("option", { value: t.name, text: t.name })); });
-    var cur = b.tool && b.tool.name || ""; if (cur && !S.tools.some(function (t) { return t.name === cur; })) ts.appendChild(h("option", { value: cur, text: cur + " (not in tools.py)" }));
+    var cur = b.tool && b.tool.name || ""; if (cur && !S.tools.some(function (t) { return t.name === cur; })) ts.appendChild(h("option", { value: cur, text: isReadyCard(b) ? cur + " (ready-made step)" : cur + " (not in tools.py)" }));
     ts.value = cur; ts.onchange = function () { if (ts.value) setTool(b, ts.value); else { b.tool = { name: "", does: "" }; edited(true); } };
     fld("Tool", ts);
+    if (isReadyCard(b)) box.appendChild(h("div", { class: "btnnote", text: "Ready-made step: " + readyTitle(b) + ". Its settings are kept in the card's set field and are shown here, not edited. " + (readyLines(b).join("; ") || "No settings yet.") }));
     var on = h("select", { "aria-label": "Run this tool step only once" }); [["", "Every time it is reached"], ["run", "Once in a run"], ["job", "Once ever for this job"]].forEach(function (x) { on.appendChild(h("option", { value: x[0], text: x[1] })); });
     on.value = b.once === "run" || b.once === "job" ? b.once : ""; on.onchange = function () { if (on.value) b.once = on.value; else delete b.once; edited(true); };
     fld("Once (an effect that must not happen twice)", on);
@@ -1767,13 +1813,15 @@ function renderTests() {
   if (run.error) box.appendChild(h("div", { class: "note", text: run.error }));
   if (d.last_run) box.appendChild(h("div", { class: "mute", style: "margin:0 0 10px", text: "Last run " + niceTime(d.last_run) + ". Runs only your model; Claude is not asked." }));
   notesBlock(box, d);
-  var by = {}, order = [], tcs = {};
+  var by = {}, order = [], tcs = {}, rcs = {};
   arr(d.tool_cards).forEach(function (c) { tcs[c.id] = c; });
+  arr(d.ready_cards).forEach(function (c) { rcs[c.id] = c; });
   d.tests.forEach(function (r) { if (!by[r.card]) { by[r.card] = []; order.push(r.card); } by[r.card].push(r); });
   order.forEach(function (c) {
     var rows = by[c].slice().sort(function (a, b) { return (a.made_by === "program" ? 0 : 1) - (b.made_by === "program" ? 0 : 1); }), ok = rows.filter(function (r) { return (r.status === "disputed" ? r.outcome : r.status) === "pass"; }).length;
     var isTool = rows[0].kind === "tool", tc = tcs[c];
     var card = h("div", { class: "tcard" }, h("h4", null, rows[0].card_name, h("span", { text: (isTool ? "tool step - " : "") + ok + " of " + rows.length + " pass" })));
+    if (rcs[c]) card.appendChild(h("div", { class: "mute", style: "margin:0 0 4px", text: rcs[c].covered.charAt(0).toUpperCase() + rcs[c].covered.slice(1) + "." }));
     if (isTool && tc && !tc.samples) card.appendChild(h("div", { class: "mute", style: "margin:0 0 4px", text: "No samples: tested on its error paths only." }));
     rows.forEach(function (r) {
       var cls = r.status === "not run" ? "nr" : r.status;
@@ -1782,7 +1830,8 @@ function renderTests() {
       row.appendChild(h("small", { text: "expected: " + r.expected, title: r.why || "" }));
       if (r.answer != null && r.status !== "stale") row.appendChild(h("small", { text: (r.kind === "tool" ? "returned: " : "answered: ") + cut(r.answer, 160) + (r.outcome === "fail" && r.reason ? " (" + r.reason + ")" : ""), title: fmt(r.answer) }));
       if (r.status === "stale") row.appendChild(h("small", { text: r.stale_why || "The card's interface changed; the test is written again on the next validation." }));
-      if (r.status === "disputed" && r.dispute) row.appendChild(h("small", { text: "The builder says this test is wrong: " + r.dispute.why + " (you decide at the top of this tab)" }));
+      if (r.status === "disputed" && r.dispute) row.appendChild(h("small", { text: "The builder says this test is wrong: " + r.dispute.why + (r.dispute.writer_why ? " The test writer says: " + r.dispute.writer_why : "") + " (you decide at the top of this tab)" }));
+      if (r.did_not_run) row.appendChild(h("small", { text: "Did not run: " + r.did_not_run }));
       card.appendChild(row);
     });
     box.appendChild(card);
@@ -1803,10 +1852,17 @@ function notesBlock(box, d) {
     wb.appendChild(h("div", { class: "mute", style: "margin:0 0 4px", text: "The builder says these tests expect something the job does not say. Accept drops the test. Reject keeps it and it counts again." }));
     waiting.forEach(function (r) {
       wb.appendChild(h("div", { class: "trow2" }, h("div", { class: "top" }, h("span", { class: "st disputed", text: "disputed" }), h("span", { text: r.card_name + " - " + r.name })),
-        h("small", { text: "expected: " + r.expected }), h("small", { text: "The builder says: " + r.dispute.why }),
+        h("small", { text: "expected: " + r.expected }), h("small", { text: "The builder says: " + r.dispute.why }), r.dispute.writer_why ? h("small", { text: "The test writer says: " + r.dispute.writer_why }) : null,
         h("div", { class: "row" }, h("button", { class: "btn", text: "Accept (drop the test)", onclick: function () { resolveDispute(r.id, "accept"); } }), h("button", { class: "btn", text: "Reject (it counts again)", onclick: function () { resolveDispute(r.id, "reject"); } }))));
     });
     box.appendChild(wb);
+  }
+  var wd = arr(d.withdrawn);
+  if (wd.length) {
+    var wr = h("div", { class: "tcard" }, h("h4", null, "Withdrawn by the test writer", h("span", { text: wd.length + (wd.length === 1 ? " test" : " tests") })));
+    wr.appendChild(h("div", { class: "mute", style: "margin:0 0 4px", text: "The builder disputed these tests and the test writer agreed they were wrong, so they were taken out. Both reasons are kept here." }));
+    wd.forEach(function (x) { wr.appendChild(h("div", { class: "trow2" }, h("div", { class: "top" }, h("span", { text: (x.card_name || "") + " - " + (x.name || "") })), h("small", { text: "it expected: " + fmt(x.expected) }), h("small", { text: "The builder said: " + fmt(x.builder_why) }), h("small", { text: "The test writer said: " + fmt(x.writer_why) + (x.replaced_by ? " (a corrected test was saved)" : "") }))); });
+    box.appendChild(wr);
   }
   var open = arr(d.unsure).filter(function (u) { return !u.settled; }), done = arr(d.unsure).filter(function (u) { return u.settled; });
   if (open.length) {

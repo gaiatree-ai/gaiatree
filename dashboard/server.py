@@ -17,12 +17,15 @@ import llm as LLM          # the one place that talks to the local model server
 import treeutil as TU
 import testkit as TK
 import samplekit as SK
+import steps as ST
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 ARGS = None
 TOKEN = secrets.token_urlsafe(32)   # new at every start: the page gets it from the page request itself, the Claude tools get it in their MCP config (see claude_cmd_base)
 TEST_GRANTS = {}   # a test writer's token -> the job it was made for. One token per pass: made when the pass starts, removed when it ends. Accepted only for the routes the test writer's tools use (TEST_ROUTES), on that job
-TEST_ROUTES = {("GET", "info"), ("GET", "tests/targets"), ("GET", "samples/read"), ("POST", "tests/save")}
+TEST_ROUTES = {("GET", "info"), ("GET", "tests/targets"), ("GET", "samples/read"), ("POST", "tests/save"), ("POST", "tests/dispute/answer")}
+DISPUTE_REVIEW = {}   # job id -> the ids of the disputed tests the test writer may answer right now (set only while the loop's dispute stage runs); nothing else can withdraw a test
 TOKEN_HEADER = "X-GaiaTree-Token"
 CLIENT_HEADER = "X-GaiaTree-Client"   # "claude-tools" on the requests the MCP tools make; the page sends nothing
 MAX_BODY = 8 * 1024 * 1024
@@ -186,6 +189,7 @@ def trim_runs(j, keep_id):
 # ---------- who owns a process: on Windows every child (runner, Claude pass) gets its own Job Object that kills the whole tree when it is closed.
 # Stop closes it, and so does the server's own exit (even a crash), so a tool's child processes never outlive their run.
 _OWNED = {}      # pid -> (process, job handle or None)
+_OWN_LOCK = threading.Lock(); _SPAWN_LOCK = threading.Lock()   # several threads start and end processes at once (tool tests run 4 at a time)
 def _win_job(p):
     try:
         import ctypes
@@ -224,19 +228,22 @@ def spawn(cmd, **kw):
     """Popen, with the child (and everything it starts) owned by this server. On Windows the child is made suspended, put in its Job Object and only then let run;
     when ownership cannot be established the child is killed and the launch fails (OSError)."""
     reap()
-    if os.name != "nt":
-        kw.setdefault("start_new_session", True)
-        p = subprocess.Popen(cmd, **kw); _OWNED[p.pid] = (p, None); return p
-    kw["creationflags"] = kw.get("creationflags", 0) | 0x4   # CREATE_SUSPENDED
-    p = subprocess.Popen(cmd, **kw)
-    h = _win_job(p)
-    if not h or not _safe(_resume, p):
-        try: p.kill()
-        except Exception: pass
-        if h: _close_job(h)
-        raise OSError("the program could not put the new process under its control, so the process was stopped and not started")
-    _OWNED[p.pid] = (p, h)
-    return p
+    with _SPAWN_LOCK:   # one process is started, put in its job and let run at a time: Windows handles that are inherited or closed by a start in another thread must not be touched halfway
+        if os.name != "nt":
+            kw.setdefault("start_new_session", True)
+            p = subprocess.Popen(cmd, **kw)
+            with _OWN_LOCK: _OWNED[p.pid] = (p, None)
+            return p
+        kw["creationflags"] = kw.get("creationflags", 0) | 0x4   # CREATE_SUSPENDED
+        p = subprocess.Popen(cmd, **kw)
+        h = _win_job(p)
+        if not h or not _safe(_resume, p):
+            try: p.kill()
+            except Exception: pass
+            if h: _close_job(h)
+            raise OSError("the program could not put the new process under its control, so the process was stopped and not started")
+        with _OWN_LOCK: _OWNED[p.pid] = (p, h)
+        return p
 
 def _safe(f, *a):
     try: return f(*a)
@@ -244,15 +251,16 @@ def _safe(f, *a):
 
 def reap():
     """a process that has ended may have left children behind: end them"""
-    for pid, (p, h) in list(_OWNED.items()):
+    with _OWN_LOCK: items = list(_OWNED.items())
+    for pid, (p, h) in items:
         if p.poll() is not None:
-            _OWNED.pop(pid, None)
-            if h: _close_job(h)
+            with _OWN_LOCK: mine = _OWNED.pop(pid, None)   # only the thread that takes the entry out closes its job: a second close of the same handle number would close a handle that now belongs to something else
+            if mine and mine[1]: _close_job(mine[1])
 
 def kill_tree(p, wait=8):
     """ends a process and every process it started, and waits until it is gone"""
     if not p: return
-    h = _OWNED.pop(p.pid, (None, None))[1]
+    with _OWN_LOCK: h = _OWNED.pop(p.pid, (None, None))[1]
     if os.name == "nt":
         if p.poll() is None: subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, creationflags=0x08000000)
         if h: _close_job(h)
@@ -266,7 +274,8 @@ def kill_tree(p, wait=8):
 
 def kill_all():
     """the server is going away: nothing it started stays behind"""
-    for pid, (p, h) in list(_OWNED.items()): kill_tree(p, 3)
+    with _OWN_LOCK: items = list(_OWNED.items())
+    for pid, (p, h) in items: kill_tree(p, 3)
 
 def launch(j, rid, extra):
     d = run_dir(j, rid)
@@ -330,7 +339,7 @@ def card_report(T, b, T_tools, win, last):
         c["real_percent"] = round(100.0 * ((l.get("in") or 0) + (l.get("out") or 0)) / win, 1) if (l and win) else None
     else:
         c["model_call"] = False; c["note"] = "no model call"
-        if kind == "tool": c["written"] = bool((b.get("tool") or {}).get("name") in T_tools)
+        if kind == "tool": c["written"] = bool((b.get("tool") or {}).get("name") in T_tools or ST.known((b.get("tool") or {}).get("name"))); c.update({"ready": ST.describe(b)} if ST.is_ready(b) else {})
         else: c["written"] = True
     return c
 
@@ -341,7 +350,7 @@ def api_cards(j):
     for c in cards:
         if (c.get("model_call") or c.get("kind") == "tool") and c.get("written"): c["tests"] = mk.get(c["id"]) or {"total": 0, "pass": 0, "ran": False}
         if c.get("kind") == "tool": c["samples"] = len(TK.card_samples(A.block_by(T, c["id"])))
-    return {"window": win, "model": s.get("model"), "tools": tools, "last_values": last_values(j, T), "cards": cards}
+    return {"window": win, "model": s.get("model"), "tools": tools, "ready_steps": ST.catalog(), "last_values": last_values(j, T), "cards": cards}
 
 def run_view(j, rid):
     meta = read_json(os.path.join(run_dir(j, rid), "meta.json"))
@@ -719,7 +728,11 @@ def api_info(j):
     return {"title": T.get("title") or j.id, "start": {"id": T["start"], "label": st["label"]} if st else None, "source": job_source(j), "source_read_only": bool(job_source(j)),
             "model": s.get("model"), "window": win, "budget_per_card": int(bd.get("window") or win), "cards": len(T["blocks"]),
             "addons": [{"id": p.get("id"), "name": p.get("name"), "tokens": p.get("tokens")} for p in T.get("packages") or [] if isinstance(p, dict)], "plan": read_plan(j),
-            "request": job_meta(j).get("request") or "", "allow": (job_meta(j).get("allow") if isinstance(job_meta(j).get("allow"), dict) else {"write": [], "programs": [], "network": False})}
+            "request": job_meta(j).get("request") or "", "allow": (job_meta(j).get("allow") if isinstance(job_meta(j).get("allow"), dict) else {"write": [], "programs": [], "network": False}), **api_info_digest(j)}
+
+def api_info_digest(j):
+    dg = digest_view(j)
+    return {"already_read_from_source": dg, "already_read_note": "Earlier passes on this job already read these files from the source folder (newest first; size in bytes and the first line each has now). You do not need to open one just to find out what it is: open it only when a step needs what is inside."} if dg else {}
 
 def clean_allow(a):
     """-> (grants, error). The three grants a job's tools may be given: folders they may write in, programs they may start, the network. Nothing is granted unless it is here."""
@@ -802,7 +815,7 @@ def do_save_cards(j, b):
     with LOCK:
         T = load_tree(j); added, replaced = [], []
         for c in cards:
-            c = dict(c, editedBy="claude"); i = next((k for k, x in enumerate(T["blocks"]) if x.get("id") == c["id"]), None)
+            c = dict(c, editedBy=TU.SAVED_WITH_MEANS); i = next((k for k, x in enumerate(T["blocks"]) if x.get("id") == c["id"]), None)
             if i is None: T["blocks"].append(c); added.append(c["id"])
             else:
                 for k in ("x", "y"):
@@ -856,6 +869,60 @@ def api_check(j):
     sp, sw = TK.sample_problems(T, job_dir(j), {t["name"] for t in tool_list(j)})
     r["problems"] += sp; r["warnings"] += sw
     return r
+
+def api_tools_index(j):
+    """the builder's list_functions: every top-level function and constant of the job's tools.py with its line range and a line about it, read with ast (the file is never run), plus the names defined twice"""
+    p = os.path.join(j.tools, "tools.py")
+    try: text = open(p, encoding="utf-8").read()
+    except OSError: return {"file": "tools.py", "exists": False, "entries": [], "defined_twice": [], "lines": 0, "note": "The job has no tools.py yet."}
+    entries, twice, err = TU.index_tools(text)
+    return {"file": "tools.py", "exists": True, "lines": len(text.splitlines()), "entries": entries, "defined_twice": twice, **({"error": err} if err else {})}
+
+# ---------- what earlier passes read from the source folder: a short digest for the builder's first call (get_job), so a later build does not read rule files again just to find out what they are
+DIGEST_KEEP, DIGEST_SHOWN = 200, 40
+def digest_path(j): return os.path.join(claude_dir(j), "source_digest.json")
+
+def first_line_of(path):
+    """the first heading or line of a text file (cut short), or a plain word when it is not text"""
+    try:
+        with open(path, "rb") as f: b = f.read(4096)
+    except OSError: return ""
+    if b"\0" in b: return "(not a text file)"
+    for ln in b.decode("utf-8", "replace").splitlines():
+        ln = ln.strip().lstrip("#").strip()
+        if ln: return ln[:120]
+    return ""
+
+def digest_source_reads(j, sub, tid):
+    """when a pass ends: the files it read from the job's source folder (its Read calls in the turn file) are added to the job's claude folder (source_digest.json) with their size and first line"""
+    src = job_source(j)
+    if not src: return
+    seen = []
+    with open(os.path.join(claude_dir(j), sub, tid + ".jsonl"), encoding="utf-8") as f:
+        for line in f:
+            try: m = json.loads(line)
+            except Exception: continue
+            if m.get("type") != "assistant": continue
+            for c in (m.get("message") or {}).get("content") or []:
+                fp = (c.get("input") or {}).get("file_path") if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "Read" else None
+                if isinstance(fp, str) and fp and fp not in seen: seen.append(fp)
+    d = read_json(digest_path(j), {}) or {}; files = d.get("files") if isinstance(d.get("files"), dict) else {}; now = datetime.now().isoformat(timespec="seconds")
+    for fp in seen:
+        ap = os.path.abspath(fp)
+        if under(ap, src) and os.path.isfile(ap): files[os.path.relpath(ap, src).replace(os.sep, "/")] = {"size": os.path.getsize(ap), "starts": first_line_of(ap), "read": now}
+    if len(files) > DIGEST_KEEP: files = dict(sorted(files.items(), key=lambda kv: kv[1].get("read") or "")[-DIGEST_KEEP:])
+    write_json_atomic(digest_path(j), {"files": files})
+
+def digest_view(j):
+    """the newest files earlier passes read, still in the source folder, with the size and first line they have now: [] when there are none"""
+    src = job_source(j); d = read_json(digest_path(j), {}) or {}; files = d.get("files") if isinstance(d.get("files"), dict) else {}
+    if not src or not files: return []
+    out = []
+    for rel, e in sorted(files.items(), key=lambda kv: kv[1].get("read") or "", reverse=True):
+        ap = os.path.join(src, *rel.split("/"))
+        if os.path.isfile(ap) and under(ap, src): out.append({"file": rel, "size": os.path.getsize(ap), "starts": first_line_of(ap)})
+        if len(out) >= DIGEST_SHOWN: break
+    return out
 
 # ---------- looking at a folder (names and counts only, never contents)
 SCRIPT_EXT = (".py", ".ps1", ".sh", ".js")
@@ -1160,6 +1227,9 @@ def claude_pass(j, st, message):
                 except Exception: pass
             try: log_pass_row(j, row)
             except Exception: pass
+            try:
+                if role != "tests": digest_source_reads(j, sub, tid)
+            except Exception: pass
             try: prune_turns(j, sub)
             except Exception: pass
         finally:   # whatever went wrong above, the job is not left marked busy
@@ -1221,11 +1291,16 @@ def do_claude_new(j, b):
     return 200, {"session": None}
 
 # ---------- the tests: run on the local model, no Claude involved
-_TT = {"n": 0}
+_TT = {"n": 0}; _TT_LOCK = threading.Lock()
+def tool_workers():
+    """how many tool tests run side by side: up to 4, fewer on a PC with few cores (one for each two cores)"""
+    return max(1, min(4, (os.cpu_count() or 2) // 2))
+
 def tool_owner(j):
     """how a tool test's process is owned: started under a Job Object like every other child, listed with the job's processes so Stop ends it at once"""
     def track(p):
-        _TT["n"] += 1; key = (j.id, "tooltest-%d" % _TT["n"]); PROCS[key] = p; return key
+        with _TT_LOCK: _TT["n"] += 1; key = (j.id, "tooltest-%d" % _TT["n"]); PROCS[key] = p
+        return key
     return {"spawn": spawn, "kill": kill_tree, "track": track, "untrack": lambda key: PROCS.pop(key, None)}
 
 def one_test(j, T, card, t, stopped):
@@ -1254,15 +1329,23 @@ def run_tests(j, only, prog, stopped):
     A model test is asked of the local model; a tool test runs the tool in a sandbox (no Claude, no model). prog: a dict that gets done and total."""
     unfreeze_failures(j)   # a new test round starts: the failures of the earlier round are no longer the ones to fix
     T = load_tree(j); jd = job_dir(j); names = tool_names(j); saved = TK.load(tests_dir(j)); infos = {i["id"]: i for i in TK.all_targets(T, saved, names)}; cfg = R.load_settings(); impls = {}
-    allt = list(saved["tests"]) + [TK.smoke_test(b) for b in TK.tool_cards(T, names)]
+    allt = list(saved["tests"]) + [TK.smoke_test(b) for b in TK.tool_cards(T, names) + TK.ready_cards(T)]
+    infos.update(TK.ready_infos(T))   # a ready-made step has its program-made smoke test and no test from the test writer
     sel = [t for t in allt if not only or t["card"] in only]; prog.update(done=0, total=len(sel)); results = []
+    # tool tests (each in its own throwaway sandbox process, no model) run side by side, up to tool_workers() at a time, before the model tests; the results are put in the order of sel as before
+    futs = {}; todo = [k for k, t in enumerate(sel) if t.get("kind") == "tool" and infos.get(t["card"]) and (t.get("smoke") or infos[t["card"]]["interface_hash"] == t.get("hash"))]
+    if len(todo) > 1:
+        with ThreadPoolExecutor(max_workers=tool_workers()) as pool:
+            for k in todo: futs[k] = pool.submit(lambda t=sel[k]: {"stopped": True} if stopped() else TK.run_tool_test(jd, j.tree, A.block_by(T, t["card"]), t, stopped=stopped, owner=tool_owner(j)))
+            for f in as_completed(list(futs.values())): prog["done"] += 1
+        if stopped(): return None
     for k, t in enumerate(sel):
         if stopped(): return None
         info = infos.get(t["card"]); card = A.block_by(T, t["card"]); is_tool = t.get("kind") == "tool"
         base = {"id": t["id"], "card": t["card"], "card_name": info["name"] if info else t["card"], "name": t["name"], "expected": TK.expected_text(t["expect"])}
         if not info or (not t.get("smoke") and info["interface_hash"] != t.get("hash")): results.append(dict(base, outcome="stale", reason="the card's interface changed after this test was written" if info else "the card is gone"))
         elif is_tool:
-            r = TK.run_tool_test(jd, j.tree, card, t, stopped=stopped, owner=tool_owner(j))
+            r = futs[k].result() if k in futs else TK.run_tool_test(jd, j.tree, card, t, stopped=stopped, owner=tool_owner(j))
             if r.get("stopped"): return None
             if t["card"] not in impls: impls[t["card"]] = TK.tool_impl_text(card, jd)
             results.append(dict(base, fp=TK.tool_fingerprint(card, t, jd, impl=impls[t["card"]]), **r))   # the result counts only while the test, the card, the tool file and the samples stay as they were
@@ -1271,9 +1354,9 @@ def run_tests(j, only, prog, stopped):
             if r is None: return None
             if t["card"] not in impls: impls[t["card"]] = TK.impl_text(T, card)
             results.append(dict(base, fp=TK.fingerprint(T, card, t, impl=impls[t["card"]], model=TK.model_text(cfg)), **r))   # the result counts only while the test, the card and the model settings stay as they were
-        prog["done"] = k + 1
+        if k not in futs: prog["done"] += 1
     dp = TK.disputes(tests_dir(j))
-    tot = {"tests": len(results), "pass": 0, "fail": 0, "error": 0, "stale": 0, "disputed": sum(1 for r in results if (dp.get(r["id"]) or {}).get("status") == "open")}
+    tot = {"tests": len(results), "pass": 0, "fail": 0, "error": 0, "stale": 0, "noran": 0, "disputed": sum(1 for r in results if (dp.get(r["id"]) or {}).get("status") == "open")}
     for r in results: tot[r["outcome"]] += 1
     return results, tot
 
@@ -1286,7 +1369,7 @@ def do_tests_run(j, b):
     def work():
         try:
             r = run_tests(j, only, prog, lambda: prog["stop"])
-            if r: prog["saved"] = TK.save_result(tests_dir(j), r[0], r[1]); prog["totals"] = r[1]
+            if r: prog["saved"] = TK.save_result(tests_dir(j), r[0], r[1]); prog["totals"] = r[1]; freeze_failures(j, [x for x in tk_view(j)["tests"] if x["status"] == "fail"])   # kept for whoever fixes them: the first edit makes every result outdated
         except Exception as ex: prog["error"] = "%s: %s" % (type(ex).__name__, ex)
         finally: prog["running"] = False
     th = threading.Thread(target=work, daemon=True); th.start()
@@ -1388,10 +1471,12 @@ def api_failures(j):
         dp = TK.disputes(tests_dir(j)); out = []
         for x in fz["failing"]: out.append(dict(x, disputed=(dp.get(x.get("id")) or {}).get("status") == "open" or bool(x.get("disputed"))))
         return {"failing": out, "frozen": True, "note": "These are the failures of the round you are fixing, as they were when the round ended. They stay until the next test round starts, even after you edit a card, a tool or a sample."}
-    out = []; T = load_tree(j)
-    for r in tk_view(j, T)["tests"]:
+    out = []; T = load_tree(j); rows = tk_view(j, T)["tests"]
+    for r in rows:
         if r["outcome"] != "fail" or r["status"] == "stale": continue
         out.append(failure_item(T, r))
+    old = sum(1 for r in rows if r["status"] == "not run" and r.get("result_outdated"))
+    if not out and old: return {"failing": out, "note": "No test has a current failing result, but %d test%s ha%s a result that is out of date (a card, a tool, a sample or a setting changed after it ran), so it is not shown. The program runs every test again after your fix." % (old, "" if old == 1 else "s", "s" if old == 1 else "ve")}
     return {"failing": out}
 
 def do_dispute(j, b):
@@ -1405,11 +1490,24 @@ def do_note_settle(j, b):
     with LOCK: u, err = TK.settle_note(tests_dir(j), nid, st)
     return (400, {"error": err}) if err else (200, {"id": nid, "settled": st, "settled_at": u.get("settled_at")})
 
+def do_dispute_answer(j, b):
+    """the test writer's answer to a disputed test (withdraw or keep), only for the tests the loop's dispute stage handed it"""
+    tid = str(b.get("id") or "")
+    with LOCK:
+        if tid not in DISPUTE_REVIEW.get(j.id, ()): return 400, {"error": "You were not asked about that test. Answer only the tests named in your message."}
+        T = load_tree(j); td = tests_dir(j); infos = {i["id"]: i for i in TK.all_targets(T, TK.load(td), tool_names(j))}
+        x, err = TK.writer_answer(td, tid, b.get("action"), b.get("why"), infos, b.get("replacement"), T)
+        if err: return 400, {"error": err}
+        DISPUTE_REVIEW[j.id].discard(tid)
+    return 200, {"id": tid, "action": b.get("action"), "replaced_by": x.get("replaced_by")}
+
 def do_dispute_resolve(j, b):
     with LOCK: d, err = TK.resolve_dispute(tests_dir(j), str(b.get("id") or ""), b.get("action"))
     return (400, {"error": err}) if err else (200, {"id": b["id"], "dispute": d})
 
 # ---------- the test-and-fix loop: write tests (separate pass), run them, send failures to the builder, up to fix_rounds times
+def plural_n(n, word): return "%d %s%s" % (n, word, "" if n == 1 else "s")
+
 def clip(x, n=500):
     x = str(x if x is not None else ""); return x if len(x) <= n else x[:n] + "..."
 
@@ -1499,6 +1597,18 @@ def tests_message(ids, again=(), retry=False):
     return (("You saved no tests for these cards last time. " if retry else "") + "Write the tests for these cards: %s. Call list_test_targets with its cards argument set to exactly these ids: %s. If the reply says some cards were left out, call it again for those ids only; never guess a card's interface. Read the job and the targets, then save the tests of the cards you have read in one save_tests call, and go on with the rest." % (", ".join(ids), json.dumps(list(ids)))
             + ((" The builder changed these cards to answer the notes you left: %s. Read them again and save all their tests again. Leave a note again only for a case that is still unclear." % ", ".join(again)) if again else ""))
 
+def disputes_message(rows):
+    """what the test writer is asked about the tests the builder disputed: each test and the builder's reason, and nothing about how the cards were built"""
+    out = ["The builder says these tests of yours are wrong. For each one, call answer_dispute with its id, the action (withdraw or keep) and one plain line why. Read the card first with list_test_targets (cards set to the card's id) and judge the test only against what that interface promises.",
+           "- withdraw: the test expected something the interface does not promise, or it broke a rule of the test harness (see your instructions). You may add one corrected test for the same case as the replacement of that call.",
+           "- keep: the interface does promise what the test expects. The test then stays, and the user decides between you and the builder.",
+           "Do not call save_tests in this pass. Answer every test below."]
+    for t, d in rows:
+        s = t.get("sample"); sl = t.get("slots") or {}
+        out.append("\nTest id: %s\nCard: %s\nTest: %s%s\nSample: %s%s\nIt expects: %s\nThe builder's reason: %s" % (t["id"], t["card"], t["name"], (" (you wrote it to check: %s)" % t["why"]) if t.get("why") else "", json.dumps(s) if s else "none",
+                   ("; slots set by the test: " + "; ".join("%s = %s" % (k, json.dumps(clip(v, 200))) for k, v in sl.items())) if sl else "", TK.expected_text(t["expect"]), clip(d.get("why"), 600)))
+    return "\n".join(out)
+
 def validate_loop(j, L):
     td = tests_dir(j)
     def stage(name, **kw): L["stage"] = dict({"name": name, "round": L["round"]}, **kw); loop_persist(j, L)
@@ -1518,7 +1628,7 @@ def validate_loop(j, L):
         if row["is_error"]: return "error", "A Claude pass ended with an error: " + clip((result or {}).get("result") or "no answer", 200)
         return None
     try:
-        tried = set(); notes_done = False; forced = set()
+        tried = set(); notes_done = False; forced = set(); disputes_done = False
         while True:
             T = load_tree(j); saved = TK.load(td)
             need = [t for t in TK.all_targets(T, saved, tool_names(j)) if (t["needs_tests"] and (t["id"], t["interface_hash"]) not in tried) or (t["id"] in forced and ("forced", t["id"], t["interface_hash"]) not in tried)]
@@ -1564,9 +1674,16 @@ def validate_loop(j, L):
             r = run_tests(j, None, L["stage"], lambda: L["stop"])
             if r is None: return end("stopped", "Stopped.")
             TK.save_result(td, r[0], r[1])
+            nr = [x for x in r[0] if x["outcome"] == "noran"]
+            if nr:   # a test that could not be run is not a failed test and never goes to the builder: it is run again, by itself, before anything else; if it still cannot run the loop stops and says so
+                stage("testing"); r2 = run_tests(j, {x["card"] for x in nr}, L["stage"], lambda: L["stop"])
+                if r2 is None: return end("stopped", "Stopped.")
+                TK.save_result(td, r2[0], r2[1]); ids = {x["id"] for x in nr}; still = [x for x in r2[0] if x["id"] in ids and x["outcome"] == "noran"]
+                if still: return end("error", "%s could not be run, even after a second try: %s. This is a problem with the program or this computer, not with the cards, so Claude was not asked to change anything. Run the validation again; if it keeps happening, restart the dashboard." % (plural_n(len(still), "test"), clip(still[0]["reason"], 300)))
+                r = (r[0] + r2[0], r[1])
             bad = [x for x in r[0] if x["outcome"] == "error"]
             if bad: return end("error", "The local model did not answer: " + clip(bad[0]["reason"], 200))
-            v = tk_view(j); fails = [x for x in v["tests"] if x["status"] == "fail"]
+            v = tk_view(j); fails = [x for x in v["tests"] if x["status"] == "fail"]; freeze_failures(j, fails)   # every finished round keeps its failures for a fix pass, the notes pass and the user's own asks too
             written = {x["card"] for x in v["tests"] if x["status"] != "stale" and x["made_by"] != "program"}
             L["untested"] = [c["name"] for c in v["cards"] + v["tool_cards"] if c["id"] not in written]
             problems = api_check(j)["problems"]; run = [x for x in v["tests"] if x["status"] not in ("stale", "not run")]
@@ -1589,6 +1706,17 @@ def validate_loop(j, L):
             if bad: return end(*bad)
             if not changed and set(TK.disputes(td)) == disp:   # nothing changed and nothing disputed: the same tests would fail the same way, so more rounds only cost money
                 return end("failing", ("%d tests still fail" % len(fails) if fails else "The job check still finds problems") + ": the builder changed no cards in fix round %d, so it stopped there." % L["round"])
+            asked = TK.awaiting_writer(td)
+            if asked and not disputes_done:   # once per loop: the test writer sees each disputed test with the builder's reason and withdraws it (it was wrong) or keeps it (then it waits for the user). The builder can never withdraw a test.
+                disputes_done = True; stage("reviewing", disputes=len(asked)); ids = [t["id"] for t, _ in asked]; DISPUTE_REVIEW[j.id] = set(ids)
+                try: row, result, tid = loop_pass(j, L, "tests", disputes_message(asked))
+                finally: DISPUTE_REVIEW.pop(j.id, None)
+                bad = pass_state(row, result); dd = TK.disputes(td); tv = claude_turn_view(j, tid, False, "loop")
+                gone = [k for k in ids if (dd.get(k + "~withdrawn") or {}).get("status") == "withdrawn"]; kept = [k for k in ids if (dd.get(k) or {}).get("writer_says") == "keep"]
+                names = {t["id"]: t["name"] for t, _ in asked}
+                L["stages"].append({"kind": "disputes", "asked": len(ids), "withdrawn": [names[k] for k in gone], "kept": [names[k] for k in kept], "unanswered": [names[k] for k in ids if k not in gone and k not in kept], "reply": clip(tv["reply"], 1500)}); loop_persist(j, L)
+                if bad: return end(*bad)
+                if L["stop"]: return end("stopped", "Stopped.")
     except Exception as ex:
         end("error", "%s: %s" % (type(ex).__name__, ex))
 
@@ -1599,7 +1727,7 @@ def api_validation(j):
     L = LOOPS.get(j.id); d = loop_view(L) if L else read_json(os.path.join(tests_dir(j), "validation.json"), None)
     if not d: return None
     if not L and d.get("state") == "running": d = dict(d, state="stopped", reason="The dashboard was restarted while this was running.", stage=None)
-    open_d = [{"id": r["id"], "name": r["name"], "card_name": r["card_name"], "why": (r["dispute"] or {}).get("why")} for r in tk_view(j)["tests"] if r["status"] == "disputed"]
+    open_d = [{"id": r["id"], "name": r["name"], "card_name": r["card_name"], "why": (r["dispute"] or {}).get("why"), "writer_why": (r["dispute"] or {}).get("writer_why")} for r in tk_view(j)["tests"] if r["status"] == "disputed"]
     return dict(d, disputes=open_d)
 
 def step_of(name, inp):
@@ -1626,6 +1754,7 @@ def step_of(name, inp):
     if k == "delete_card": return "Deleted the card " + str(inp.get("id") or "")
     if k == "read_log": return "Read the log book"
     if k == "read_failures": return "Read the failing tests"
+    if k == "list_functions": return "Listed the functions in tools.py"
     if k == "dispute_test": return "Disputed the test " + str(inp.get("id") or "")
     if k == "list_test_targets": return "Listed the cards to test"
     if k == "save_tests": return "Saved %d tests" % len(inp.get("tests") or [])
@@ -2127,7 +2256,8 @@ class H(BaseHTTPRequestHandler):
         """the checks every request passes first -> True when the request may go on (otherwise the answer is already sent)"""
         if not self.host_ok(): self.send(403, {"error": "Bad host."}); return False
         if not self.origin_ok(): self.send(403, {"error": "This request comes from another web page, so it was refused."}); return False
-        if api and self.token_ok() is None: self.send(403, {"error": "The request token is missing or wrong. Reload the page."}); return False
+        self.token_role = self.token_ok() if api else None
+        if api and self.token_role is None: self.send(403, {"error": "The request token is missing or wrong. Reload the page."}); return False
         return True
     def route(self, path):
         """returns (job or None, rest like 'tree' or 'run/<id>', is_job_path); the old job-less paths use the first job"""
@@ -2165,6 +2295,7 @@ class H(BaseHTTPRequestHandler):
             if rest == "validation" and jp: return self.send(200, api_validation(j) or {})
             if rest == "validity" and jp: return self.send(200, api_validity(j))
             if rest == "check" and jp: return self.send(200, api_check(j))
+            if rest == "tools/index" and jp: return self.send(200, api_tools_index(j))
             if rest.startswith("run/") and rest.endswith("/tree"):
                 rid = rest[len("run/"):-len("/tree")]
                 return self.send(200, run_tree(j, rid)) if RUN_ID.match(rid) and run_dir_ok(j, rid) else self.send(404, {"error": "No such run."})
@@ -2206,10 +2337,11 @@ class H(BaseHTTPRequestHandler):
             fn = {"run": do_run, "answer": do_answer, "single": do_single, "stop": do_stop, "measure": do_measure if jp else None,
                   "set": do_set_job if jp else None, "grants": do_grants if jp else None, "plan": do_save_plan if jp else None, "plan/built": do_mark_built if jp else None, "cards/save": do_save_cards if jp else None, "samples/save": do_samples_save if jp else None,
                   "addon": do_save_addon if jp else None, "addon/delete": do_delete_addon if jp else None,
-                  "tests/run": do_tests_run if jp else None, "tests/save": do_tests_save if jp else None, "tests/dispute": do_dispute if jp else None, "tests/dispute/resolve": do_dispute_resolve if jp else None, "tests/note/settle": do_note_settle if jp else None,
+                  "tests/run": do_tests_run if jp else None, "tests/save": do_tests_save if jp else None, "tests/dispute": do_dispute if jp else None, "tests/dispute/resolve": do_dispute_resolve if jp else None, "tests/dispute/answer": do_dispute_answer if jp else None, "tests/note/settle": do_note_settle if jp else None,
                   "retry": do_retry if jp else None, "startover": do_startover if jp else None, "validate": do_validate if jp else None, "claude": do_claude if jp else None, "claude/stop": do_claude_stop if jp else None, "claude/new": do_claude_new if jp else None}.get(rest)
             if not fn: return self.send(404, {"error": "Not found."})
             if rest == "tests/note/settle" and self.who() != "page": return self.send(403, {"error": "Only the user, on the page, can leave a case untested."})
+            if rest == "tests/dispute/answer" and self.token_role != "tests": return self.send(403, {"error": "Only the test writer, in the pass that reviews disputes, can answer a dispute. The builder cannot withdraw a test."})
             if rest == "grants" and self.who() != "page": return self.send(403, {"error": "Only the user, on the page, can change what a job's tools may do."})
             if self.who() == "page" and rest in ("measure",): body = dict(body, from_claude=False)   # only the Claude tools may say a call comes from Claude
             elif self.who() == "page" and rest == "single": body = dict(body, from_claude=False)

@@ -12,9 +12,15 @@ Layout keys `x`, `y` (numbers) only place the card on the canvas. A card saved w
 The kind comes from the fields: `kind` is `"path"` or `"input"`; else `type` is `"tool"` (or a `tool` object is present), `"gate"`, `"write"`, or anything else means `"pick"`.
 - **input card** (`kind: "input"`): holds the user's request text. Fields: `value` (sample request), `prefix` (words put before the request), `cap` (tokens of room), `next`. It feeds the LLM cards its `next` wires point to. No model call.
 - **path card** (`kind: "path"`): a named entry point and a group label. Fields: `skill` (the path's name, shared with the cards on it), `playbook` (the one line a pick shows for this path), `attach` (add-on ids for every card on the path), `next` (exactly the first wire is followed). No model call.
-- **tool step** (`type: "tool"`): the program runs a function, no model call. Fields: `tool: {name, does}`, `slots`, `gives`, `next`, `samples` (below).
+- **tool step** (`type: "tool"`): the program runs a function, no model call. Fields: `tool: {name, does}`, `slots`, `gives`, `next`, `samples` (below), and for a ready-made step (a `tool.name` that starts with `@`) `set` (see Ready-made steps below).
 - **LLM picks** (`type: "pick"`): the model answers with one letter, or with one number when `pick: "data"`. Fields: `rules` (list of lines), `instruction`, `answer` (how-to-answer text; `{letters}` is replaced by the option letters), `answerRoom` (tokens, default 8), `slots`, `attach`, `done`, `gives`, `next`.
-- **LLM writes** (`type: "write"`): the model writes one short line. Same fields as pick plus `maxWords` (default 12); set `answerRoom` (tokens of room for the answer) on every write card; the engine uses 60 for a card that writes (and 8 for a card that picks) when it is missing, and the size measurement budgets the same room. Uses its first `next` wire.
+- **LLM writes** (`type: "write"`): the model writes one short line. Same fields as pick plus `maxWords` (default 12); set `answerRoom` (tokens of room for the answer) on every write card; the engine uses 60 for a card that writes (and 8 for a card that picks) when it is missing, and the size measurement budgets the same room. Uses its first `next` wire. A write card without `fields` may carry `lines`, a whole number from 1 to 12 (default 1): the answer may then have up to that many lines, none empty, and `maxWords` is the limit for the whole answer. The answer is handed on with its line breaks.
+- **LLM fills** (a write card with `fields`; `card_kind` is still `write`): the model answers once with several fields, and each field is handed on under its own name. `fields` is a list of `{name, kind, choices, maxWords, optional, means}`:
+  - `name`: the name the value is handed on under. It does not start with `_` and is not used twice on the card. List the names in `gives`.
+  - `kind`: `"text"` (one line, at most `maxWords` words, default 12), `"number"`, `"date"` (text in the form YYYY-MM-DD), `"choice"` (one of `choices`, a list of short texts) or `"yesno"` (yes or no).
+  - `optional`: `true` means the model leaves the field empty when the text does not say. An empty optional field is handed on as empty text, so the step that uses it must handle empty text.
+  - `means`: one plain line saying what belongs in the field.
+  - A card with `fields` has no `lines`. When `answerRoom` is missing, the engine and the size measurement use 24 tokens plus, per field, 2 tokens for each allowed word of a text field and 10 for any other kind. It uses its first `next` wire.
 - **gate** (`type: "gate"`): stops the run and waits for the user. Fields: `say` (text shown; `{<slot name>}` blanks are filled from the card's slots; a line starting with `> ` is shown as a quote), `slots`, `gives`, `next` wires that each carry `answer` (the answer word) and optionally `button` (the button label). The user may also add advice; it is kept as one list for the whole run and handed on through the first name in a gate's `gives`.
 Every card may also have `skill` (path name it belongs to) and `playbook` (one plain line about it).
 A card the model answers counts as written only when `instruction` is not empty.
@@ -36,15 +42,18 @@ A card the model answers counts as written only when `instruction` is not empty.
 - `note`: one plain line saying what the sample contains. The test writer reads it.
 
 ## Wires (`next`: list)
-`{to, when, say, answer, button}`
+`{to, when, means, say, answer, button}`
 - `to`: a card id, `"@end"` (finish the run) or `"@ask"` (stop and ask the user).
 - `when`: for a pick, the plain words that describe when this option is right (shown to the model as `<letter>) <target label> - <when>`); for a tool step, the exact status word that selects this wire. A tool wire whose `when` starts with `anything else` or `other` catches every status with no wire of its own.
+- `means`: for a tool wire, one plain line saying when the tool gives this status and whether anything was written (for example: "the input file exists but holds no records; nothing is written"). Every tool wire has one, except the `anything else` wire, `done_by_user` and the wires of a ready-made step (its statuses mean what its table says): `check_job` reports a wire with no `means` as a problem on a card you save, and the test writer reads `means` to decide which status a case must give. Not used by a pick, and never shown to the model.
 - `say`: text the assistant says as the run follows this wire; `{<slot name>}` blanks are filled from the card's slots and the values the card just handed on.
 - `answer`, `button`: gates only.
 An LLM pick lists its wires as lettered options in order, so the order of `next` is the order of letters a, b, c. A write or `pick: "data"` card does not list options and follows its first wire. A status or answer with no wire of its own stops the run and asks the user.
 
 ## What the model is sent
-System text = `rules` lines, then `<label>` + newline + `instruction`, then each attached add-on as `<name>:` + newline + its `text` (path add-ons after the card's own), then the lettered options (picks only), then the `done` text if on, then `answer`. User text = the input card's `prefix` + request (if an input card feeds it), then each sent slot as `<name>:` + newline + value. Nothing else is added; every word comes from the tree. The one exception is a retry: when the answer is in the wrong form the engine asks again with the model's own answer and one line saying what was wrong (up to `tries` times, default 3).
+System text = `rules` lines, then `<label>` + newline + `instruction`, then each attached add-on as `<name>:` + newline + its `text` (path add-ons after the card's own), then the lettered options (picks only), then the `done` text if on, then `answer`. User text = the input card's `prefix` + request (if an input card feeds it), then each sent slot as `<name>:` + newline + value. Nothing else is added; every word comes from the tree, except for a card with `fields` (next paragraph). The one exception is a retry: when the answer is in the wrong form the engine asks again with the model's own answer and one line saying what was wrong (up to `tries` times, default 3).
+A card with `fields` has one more part, made from the card and put right after the instruction: one line for each field, `<name>: <form> - <means>`, then one fixed sentence. The forms, word for word: `one line of text, at most <maxWords> words`, `a number`, `a date written as YYYY-MM-DD`, `exactly one of: <choices, separated by commas>`, `yes or no`; an optional field has ` (optional)` after its form. The fixed sentence is: `Answer with a JSON object that has these fields only. When the text does not say what an optional field asks for, leave that field empty (null) and never guess.`
+The call for a card with `fields` asks the model server to force the form. Ollama gets `format`, an object schema; an OpenAI-style server such as Lemonade gets `response_format` of type `json_schema` with `strict: true` and an object schema. Every field is a key of the object, and an optional field may also be null. The fields are read by name, because a server may return the keys in another order. When the server refuses the schema (an HTTP error), the engine makes the same call without it, reads the JSON object out of the text (a code fence around it is allowed) and logs that the form was not forced.
 `done`: `{on, now, cap}`, an optional done-list part: when `on`, the text `now` is added with `cap` tokens of room (default 60). `done.now` is fixed text on the card. It does not track finished work. What stops a step from running twice is `once` on a tool card (below).
 
 ## A tool function (in `tools.py`)
@@ -58,6 +67,8 @@ System text = `rules` lines, then `<label>` + newline + `instruction`, then each
 - pick (letter): one character, one of the option letters.
 - pick with `pick: "data"`: digits only, between 1 and the number of lines in the first sent slot; the chosen line (without its `<n>) ` prefix) is handed on.
 - write: not empty, one line, at most `maxWords` words, no emoji or symbols above U+2000.
+- write with `lines` above 1: not empty, at most `lines` lines, no empty line, no control character, at most `maxWords` words in all, no emoji or symbols above U+2000.
+- write with `fields`: a JSON object. Every field that is not optional is present and not empty. A text field is one line within its `maxWords`, with no emoji or symbols above U+2000; a number field is a number (written as text it is accepted too); a date field is a real date in the form YYYY-MM-DD; a choice field is exactly one of its `choices`; a yesno field is yes or no (a JSON true or false is read as yes or no). Keys the card does not name are dropped. The retry line names each wrong field.
 A wrong form is told to the model in plain words and it is asked again, up to `tries` times (default 3); every try is a logged call. After the last try a wrong form stops the run and asks the user.
 
 ## What the engine does
@@ -67,9 +78,81 @@ It starts at `start` (or a chosen path card) and follows wires: input and path c
 The model's window comes from the dashboard settings. A written LLM card's size is: fixed parts + room for every changing part + answer room. Measure counts the fixed parts with the model itself; before that they are estimated at 1 token per 4 characters.
 
 ## What the tests see
-A separate pass writes tests from each LLM card's interface only (a tool step is described in the last paragraph of this part): its name, its `playbook` line (else its path's `playbook`), the request and slots it is given with their `cap`, the names and `playbook` lines of the cards it can go to, and `maxWords` for a write. It never sees `rules`, `instruction`, `answer`, a wire's `when` or add-on text. Tests are kept while that interface stays the same: changing a card's wording does not make its tests stale, changing a name, `playbook`, slot, wire target or `maxWords` does (the tests are then written again). Tests live in the job's `tests` folder, which only the test writer changes.
+A separate pass writes tests from each LLM card's interface only (a tool step is described in the last paragraph of this part): its name, its `playbook` line (else its path's `playbook`), the request and slots it is given with their `cap`, the names and `playbook` lines of the cards it can go to, and `maxWords` for a write (plus `max_lines` for a write card whose `lines` is above 1). For a card with `fields` it sees `fields` (name, kind, choices, max words, optional, means) in place of `maxWords`. It never sees `rules`, `instruction`, `answer`, a wire's `when` or add-on text. Tests are kept while that interface stays the same: changing a card's wording does not make its tests stale, changing a name, `playbook`, slot, wire target, `maxWords`, `lines` (above 1) or a field's name, kind, choices, `maxWords`, `optional` or `means` does (the tests are then written again). Tests live in the job's `tests` folder, which only the test writer changes.
 
 A tool step is tested too. The program makes one smoke test for every tool step with no Claude pass: every slot that is not fixed is empty, every slot that holds a file or folder points at a path that does not exist, and the tool must return a status the card has a wire for (or the card has an `anything else` wire), raise nothing and write nothing outside the work folder. The separate test writer then writes tool tests from the card's interface (its plain line, the tool's `does` line, its slots, the statuses its wires list, what it `gives`) and from your samples, never from `tools.py`. Each tool test runs in a throwaway sandbox: a copy of `tools.py`, a copy of the sample's files and an empty work folder, with no network and no programs whatever the job is granted, and a 30 second limit. A fixed slot that holds a real path of the user's is never used in a test: the sample's value is used, or a path that does not exist. A `once` ledger is not consulted. A tool step is validated with its smoke test passing and at least 3 passing tests from the test writer, one of them using a sample; with no samples it is tested on its error paths only and the job reads "validated with gaps".
+
+## Ready-made steps
+A tool step whose `tool.name` starts with `@` is a ready-made step. The program already has its code and has tested it, so there is no function for it in `tools.py` (a function in `tools.py` can never take a name that starts with `@`) and it needs no samples. The card is `tool: {name: "@<step>", does: "<plain line>"}`, its `slots`, `next` wires and optionally `once`, plus `set: {<setting>: <value>}` with the step's settings.
+- The engine runs it under the same guard, ledger, `once` rules and event log as any tool step, and follows the wire for the status it returns. Every status of the step needs a wire, or an `anything else` wire.
+- `check_job` reports in plain words: a name that is not a ready-made step, a setting that is missing, unknown or of the wrong type, a required slot that is missing, and a status with no wire.
+- A step hands on its values by name, as a tool does. A later slot with `from` set to the step's card takes the value with the slot's own name, else the first value, so name the slot exactly as the value (`text`, `reason`, `item`, `number`, `left`, `count`, `file`).
+- A step may keep state for its card. It is saved with the run, so it survives a stop and a resume, and a new run starts it fresh.
+- The program makes the smoke test of a ready-made step like any tool step's. The test writer is not asked for tests of it, and validation says "ready-made step, tested with the program" where it lists what covers each card.
+- Slot names in the tables are exact. A setting not listed is refused. A setting left out takes the default shown, or none when none is shown.
+
+### `@check_text` (Check text)
+Checks the text a write card wrote against limits and counts the tries, so a write card is never asked again without a limit.
+
+| Part | Name | What it is |
+|---|---|---|
+| Slot | `Text` | Needed. The text to check, from the write card. |
+| Slot | `Source` | Optional. The text the numbers in Text must come from (only for numbers_from_source). |
+| Setting | `max_words` | Optional, whole number (1 to 100000). The most words allowed. |
+| Setting | `min_words` | Optional, whole number (1 to 100000). The fewest words allowed. |
+| Setting | `max_chars` | Optional, whole number (1 to 1000000). The most characters allowed. |
+| Setting | `max_lines` | Optional, whole number (1 to 100000). The most lines allowed. |
+| Setting | `exact_lines` | Optional, whole number (1 to 100000). Text must have exactly this many lines (blank space around the text is taken off first). Not together with max_lines. |
+| Setting | `must_contain` | Optional, list of texts. Every text in this list must be in Text (capital letters count). |
+| Setting | `must_not_contain` | Optional, list of texts. None of the texts or single characters in this list may be in Text (capital letters do not count). |
+| Setting | `must_not_contain_words` | Optional, list of texts. None of the words in this list may be in Text. Whole words only, so a short word is never found inside a longer one; capital letters do not count. |
+| Setting | `must_start_with` | Optional, text. Text must start with this. |
+| Setting | `must_not_start_with` | Optional, list of texts. Text must not start with any of these (for example a greeting); capital letters do not count. |
+| Setting | `must_not_end_with` | Optional, list of texts. Text must not end with any of these (for example a full stop). |
+| Setting | `numbers_from_source` | Optional, true or false. true: every number in Text must also be in Source. |
+| Setting | `tries` | Optional, whole number (1 to 20), default 2. How many times in one run it answers not_ok before it answers gave_up. |
+| Status | `ok` | Gives `text`. No rule is broken. Gives the text, with blank space around it taken off. The count starts again. |
+| Status | `not_ok` | Gives `reason`. A rule is broken and tries are left. Gives one plain line naming the first rule broken, fit to hand back to the write card. |
+| Status | `gave_up` | Gives `reason`, `text`. A rule is broken and not_ok has already been answered tries times in this run. Gives the reason and the text. The count starts again. |
+| Status | `empty` | Gives nothing. There is no text. The count does not change. |
+
+- The count is kept in the run's saved state for this card, so it survives a stop and a resume.
+- A later card takes a value by its name: a slot named text or reason is filled from these values.
+- The rules are tried in the order they are listed in the table, and the reason names the first one broken: max_words, min_words, max_chars, max_lines, exact_lines, must_contain, must_not_contain, must_not_contain_words, must_start_with, must_not_start_with, must_not_end_with, numbers_from_source.
+
+### `@each` (Go through a list)
+Hands out the items of a list one at a time and keeps a done-list, so the local model judges every item and never the same one twice.
+
+| Part | Name | What it is |
+|---|---|---|
+| Slot | `List` | Needed. Text with one item on each line. A leading number and bracket such as 3) is taken off. |
+| Setting | `max_items` | Optional, whole number (1 to 100), default 20. The most items handed out in one run. |
+| Setting | `skip_done` | Optional, one of "no", "run", "job", default "no". no: nothing is remembered. run: an item finished earlier in this run is skipped. job: an item finished in any earlier run of this job, on this card, is skipped. |
+| Status | `item` | Gives `item`, `number`, `left`. The next item: its text, its place in the list counted from 1, and how many items after it are still to come. |
+| Status | `done` | Gives `count`, `left`. Every item is handled, or max_items is reached. Gives how many were handed out in this run and how many were not reached. |
+| Status | `empty` | Gives nothing. The list has no items. |
+
+- Wire item to the cards that handle one item, and wire the last of them back to this card.
+- Each time the run comes back to this card with the same list, the item handed out before counts as finished. A different list starts over, so the list must not change while the run goes round.
+- With skip_done job the finished items are kept in the job's own folder (each_done.jsonl), only once the run came back. An item whose handling stopped half way is handed out again.
+- The run's step limit still holds: max_items times the number of cards in each round (this card and the cards that lead back to it) must stay under it.
+
+### `@save_text` (Save text)
+Saves or appends text in a file in the job's work folder, and checks the file after writing.
+
+| Part | Name | What it is |
+|---|---|---|
+| Slot | `Text` | Needed. The text to save. |
+| Slot | `Work folder` | Needed. A fixed slot, as on any tool card that writes (default work). |
+| Setting | `file` | Needed, text. A path inside the work folder. {slot name} blanks are filled from the card's slots, {date} with today as YYYY-MM-DD. A blank's value is cleaned to letters, digits, space, - and _ and cut to 60 characters. |
+| Setting | `mode` | Optional, one of "new", "append", "replace", default "new". new: refuse when the file is there. append: add the text as new lines at the end, making the file if needed. replace: write the file new. |
+| Setting | `ending` | Optional, text (may be empty), default "\n". Text added after the text (one line break unless set). |
+| Status | `saved` | Gives `file`. Written and read back. Gives the file's path relative to the work folder. |
+| Status | `exists` | Gives `file`. Mode new and the file is there. Nothing is written. |
+| Status | `bad_name` | Gives `reason`. The file name is empty after cleaning, or would leave the work folder. Nothing is written. |
+| Status | `empty` | Gives nothing. There is no text. Nothing is written. |
+
+- The text is written as UTF-8. The step never writes outside the work folder.
 
 ## One-time steps, the ledger and limits (enforced by the engine)
 

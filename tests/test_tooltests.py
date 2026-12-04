@@ -282,7 +282,7 @@ out = CT.read_sample({"card": "t_read", "file": "three.xlsx"}); check("6 the tes
 try: CT.read_sample({"card": "t_read", "file": "../tools.py"}); ok = False
 except CT.Fail: ok = True
 check("6 ...and refuses a path that escapes", ok)
-CT.TOOLS_NAMES = [t[0] for t in CT.TOOLS_TESTS]; check("6 test role has get_job, list_test_targets, read_sample, save_tests only", CT.TOOLS_NAMES == ["get_job", "list_test_targets", "read_sample", "save_tests"], CT.TOOLS_NAMES)
+CT.TOOLS_NAMES = [t[0] for t in CT.TOOLS_TESTS]; check("6 test role has get_job, list_test_targets, read_sample, answer_dispute, save_tests only", CT.TOOLS_NAMES == ["get_job", "list_test_targets", "read_sample", "answer_dispute", "save_tests"], CT.TOOLS_NAMES)
 check("6 builder role has save_sample", "save_sample" in [t[0] for t in CT.TOOLS])
 out = CT.save_sample({"card": "t_read", "file": "x/n.docx", "paragraphs": ["a", "b"]}); check("6 the builder's save_sample tool builds a .docx", "Saved the sample file x/n.docx" in out and os.path.isfile(J("samples", "t_read", "x", "n.docx")), out)
 pg = raw("GET", "/")[2].decode("utf-8")
@@ -789,6 +789,375 @@ check("I B1 the card format kit says what optional does (true or false, only a y
 check("I B1 the building kit tells the builder to mark a slot optional when the step works without it and not to ask for more than the step needs", '"optional": true' in k3 and "do not ask for more than the step needs" in k3, "")
 check("I B2 the building kit says never to ask the user to choose among things an earlier step has not found or shown yet, and to ask on a later card", "must not ask the user to choose among things an earlier step has not yet found or shown" in k3 and "on a later card, after the step that produces the choices" in k3, "")
 check("I B1/B2 the new kit words give no example job", not re.search(r"order sheet|plant|shipping label|\bdating\b|\bcar upkeep\b", k2 + k3, re.I), "")
+
+# ======================================================== pass N: a leaner card-creation loop (means, the check on save, several inputs, an index of tools.py, parallel tool tests, failures the fixer can always read)
+import treeutil as TU, claude_tools as CTN
+TOOLS_N = '''# a small made-up toolbox for the checks
+LIMIT = 3   # the most the tool keeps
+
+
+def shout(slots):
+    """Make the text upper case.
+
+    More words that the index leaves out."""
+    txt = (slots.get("Text") or "").strip()
+    if not txt: return "empty", {"_note": "no text"}
+    return "ok", {"Out": txt.upper()}
+
+
+# a helper the index must show with this comment
+def helper_a(slots):
+    return "ok", {}
+'''
+MEANS_OK, MEANS_EMPTY = "the text has at least one character; nothing is written", "the text is empty or only spaces; nothing is written"
+def cards_n(means=True, edited=None):
+    wires = [dict(W("@end", "ok"), **({"means": MEANS_OK} if means else {})), dict(W("@ask", "empty"), **({"means": MEANS_EMPTY} if means else {})), W("@ask", "anything else")]
+    sh = card_tool("sh", "shout", wires, [{"name": "Text", "who": "you", "from": "in", "send": False, "cap": 40}], does="Makes the text upper case.", gives=["Out"], label="Shout")
+    if edited: sh["editedBy"] = edited
+    return [{"id": "in", "label": "Request", "kind": "input", "value": "hi", "prefix": "Request:\n", "cap": 40, "gives": ["Request"], "next": [{"to": "sh"}]}, sh]
+# N1: every tool status says when it is given
+T_n = tree_of(cards_n(False, "claude-2")); r_ = TU.check_tree(T_n, TOOLS_N, 4096, 0, set())
+check("N 1 a tool wire with no means is a problem on a card saved by this builder (the catch-all wire needs none)", any('no "means"' in p and '"ok"' in p and '"empty"' in p and "anything else" not in p for p in r_["problems"]), r_["problems"])
+r_ = TU.check_tree(tree_of(cards_n(False)), TOOLS_N, 4096, 0, set())
+check("N 1 ...and only a warning on a card already in a tree (no builder mark)", not any("means" in p for p in r_["problems"]) and any('no "means"' in w for w in r_["warnings"]), (r_["problems"], r_["warnings"]))
+r_ = TU.check_tree(tree_of(cards_n(True, "claude-2")), TOOLS_N, 4096, 0, set())
+check("N 1 with a means on every status wire the card is clean", not [x for x in r_["problems"] + r_["warnings"] if "means" in x], r_)
+dw = cards_n(True, "claude-2"); dw[1]["next"].insert(2, W("@ask", "done_by_user")); r_ = TU.check_tree(tree_of(dw), TOOLS_N, 4096, 0, set())
+check("N 1 a done_by_user wire needs no means", not [x for x in r_["problems"] + r_["warnings"] if "means" in x], r_)
+h_none = {t["id"]: t["interface_hash"] for t in TK.tool_targets(tree_of(cards_n(False)), {"tests": [], "unsure": []}, {"shout"})}
+h_old = TK.tool_hash_text(TK.tool_interface(tree_of(cards_n(False)), cards_n(False)[1]))
+h_one = cards_n(False); h_one[1]["next"][0]["means"] = MEANS_OK; h_one = {t["id"]: t["interface_hash"] for t in TK.tool_targets(tree_of(h_one), {"tests": [], "unsure": []}, {"shout"})}
+check("N 1 the interface hash includes means only when a wire has one (a card with none keeps the hash its tests were saved under)", h_none["sh"] == h_old and h_one["sh"] != h_old, (h_none, h_old, h_one))
+JN = "zz-tt-n"; jdN = mkdir_job(JN, tree_of(cards_n(True)), TOOLS_N)
+s, tg = api("GET", jp(JN, "tests/targets?cards=sh"), claude=True); sm_ = (tg["targets"][0] if s == 200 and tg.get("targets") else {}).get("status_means")
+check("N 1 the test writer's interface shows each status with its means", sm_ == {"ok": MEANS_OK, "empty": MEANS_EMPTY}, tg)
+kw_ = open(os.path.join(POC, "kit", "tests", "01_test_writer.md"), encoding="utf-8").read(); k2n = open(os.path.join(POC, "kit", "02_card_format.md"), encoding="utf-8").read(); k3n = open(os.path.join(POC, "kit", "03_building.md"), encoding="utf-8").read()
+check("N 1 the kit asks for means (card format, building: empty, missing and unreadable input, what is written) and the test writer uses it and leaves a note when it does not settle a case", "- `means`:" in k2n and "empty, missing or cannot be read" in k3n and "is written" in k3n and "`status_means`" in kw_ and "put it under `unsure`" in kw_, "")
+# N 2: the facts the test writer kept getting wrong, each checked against the code
+for need_ in ("empty, unless the sample you use lists saved work files", "never writes outside the work folder", "is text, not a path", "comes from the interface"):
+    check("N 2 the test writer kit says: " + need_, need_ in kw_, "")
+sbx, prob = TK.make_sandbox(jd4, {"id": "t_read"}, None)
+check("N 2 (checked in the code) a tool test with no sample starts with an empty work folder", os.listdir(os.path.join(sbx, "work")) == [], os.listdir(os.path.join(sbx, "work")))
+lk = {"Link": "https://example.com/a/b?x=1", "Note": "see http://example.org/page"}; esc_ = R.slot_path_escapes(lk, sbx, [])
+check("N 2 (checked in the code) a slot that holds a link is text: it is not taken for a place on disk", esc_ == [] and TK.resolve_slots({"slots": [{"name": "Link", "who": "you"}]}, {"slots": {"Link": lk["Link"]}}, None, sbx)["Link"] == lk["Link"], esc_)
+check("N 2 (checked in the code) a test that expects a file outside the work folder is refused when it is saved", any("creates path" in e for e in TK.validate({"c": info}, [dict({"card": "c", "name": "n%d" % i}, **t) for i, t in enumerate([dict(ok3[0], expect={"status": "ok", "creates": ["../x"]})] + ok3[1:])], [])[2]), "")
+shutil.rmtree(sbx, ignore_errors=True)
+# N 4: saving cards returns the check result
+CTN.ARGS = types.SimpleNamespace(job=JN, port=PORT, role="build"); os.environ["GAIATREE_TOKEN"] = TOKEN
+out_ = CTN.save_cards({"cards": cards_n(True)})
+check("N 4 save_cards returns its normal reply and the job check: clean when nothing is wrong", "Saved 2 cards in one save" in out_ and "Check of the job after this save: CLEAN" in out_ and "Problems about" not in out_, out_)
+bad_ = card_tool("sh2", "shout", [W("@end", "ok")], [{"name": "Text", "who": "you", "from": "in", "send": False, "cap": 40}], does="x", gives=["Out"], label="Second")
+out_ = CTN.save_card({"card": bad_})
+check("N 4 save_card returns the check too: the saved card's own problems (a status with no wire, a wire with no means) and that the job is not clean", "was added and saved" in out_ and "NOT clean" in out_ and "Problems about the cards you just saved" in out_ and "(sh2)" in out_ and "no wire says \"empty\"" in out_ and 'no "means"' in out_, out_)
+check("N 4 the reply stays short", len(out_) < 3000, len(out_))
+CTN.delete_card({"id": "sh2"})
+s, tr_ = api("GET", jp(JN, "tree")); check("N 4 a card saved through the builder's tools carries the builder's mark (so a missing means is a problem for it)", next(b for b in tr_["blocks"] if b["id"] == "sh").get("editedBy") == "claude-2", [b.get("editedBy") for b in tr_["blocks"]])
+# N 5: several inputs in one call
+CALLSN = []
+def fake_call(method, path, body=None, timeout=330):
+    CALLSN.append(body); n = len(CALLSN)
+    if body["request"] == "boom": return 400, {"error": "Pick a written LLM card."}
+    return 200, {"event": {"llm": {"answer_raw": "B" if n % 2 else "A", "in": 10, "out": 1, "seconds": 1.5, "form_ok": n != 3}}}
+real_call = CTN.call; CTN.call = fake_call
+try:
+    out_ = CTN.test_card({"card": "w", "inputs": [{"values": {"Message": "a"}, "request": "r1"}, {"request": "r2"}, {"request": "r3"}, {"request": "boom"}]})
+    ls_ = out_.splitlines()
+    check("N 5 test_card takes a list of inputs and returns one line per input: answer, form ok, seconds", len(ls_) == 4 and ls_[0] == '1) answer: "B" | form ok: yes | 1.5 s' and "form ok: NO" in ls_[2] and ls_[3].startswith("4) error: Pick a written LLM card"), out_)
+    check("N 5 each input is sent to the card on its own, one after another", [c["request"] for c in CALLSN] == ["r1", "r2", "r3", "boom"] and CALLSN[0]["values"] == {"Message": "a"} and all(c["from_claude"] for c in CALLSN), CALLSN)
+    try: CTN.test_card({"card": "w", "inputs": [{"request": "x"}] * 9}); ok_ = False
+    except CTN.Fail as ex: ok_ = "At most 8" in str(ex)
+    check("N 5 more than 8 inputs are refused with a plain line", ok_)
+    CALLSN.clear(); out_ = CTN.test_card({"card": "w", "values": {"Message": "a"}, "request": "r"})
+    check("N 5 the single form still answers as before", json.loads(out_)["answer"] == "B" and len(CALLSN) == 1, out_)
+finally: CTN.call = real_call
+# N 6: an index of tools.py
+ent_, twice_, err_ = TU.index_tools(TOOLS_N + "\ndef helper_a(slots):\n    return 'x', {}\nclass K:\n    '''A class.'''\n    pass\nCOUNT: int = 4\n")
+by_ = {e["name"]: e for e in ent_}
+check("N 6 index_tools lists each top-level function, class and constant with its line range and the first line of its docstring or the comment next to it", by_["shout"]["about"] == "Make the text upper case." and by_["shout"]["kind"] == "function" and by_["LIMIT"]["about"] == "the most the tool keeps" and by_["LIMIT"]["kind"] == "constant" and by_["K"]["about"] == "A class." and by_["K"]["kind"] == "class" and "COUNT" in by_, ent_)
+check("N 6 ...the line range is the lines of the whole definition", by_["shout"]["lines"][0] == TOOLS_N.splitlines().index("def shout(slots):") + 1 and by_["shout"]["lines"][1] - by_["shout"]["lines"][0] >= 6, by_["shout"])
+check("N 6 ...a comment line above a function is its line, and a name defined twice is listed with its lines", [e["about"] for e in ent_ if e["name"] == "helper_a"][0] == "a helper the index must show with this comment" and twice_ and twice_[0]["name"] == "helper_a" and len(twice_[0]["lines"]) == 2, (ent_, twice_))
+check("N 6 a syntax error gives a plain line instead of a crash, and nothing is run", TU.index_tools("def (:\n")[2].startswith("tools.py has a syntax error"))
+open(os.path.join(jdN, "marker.txt"), "w").write("x"); open(os.path.join(jdN, "tools.py"), "a", encoding="utf-8").write("\nopen(%r, 'w').write('ran')\n" % os.path.join(jdN, "marker.txt"))
+out_ = CTN.list_functions({}); d_ = json.loads(out_)
+check("N 6 the builder's list_functions tool returns the index through the dashboard and never runs the file", [e["name"] for e in d_["entries"]] == ["LIMIT", "shout", "helper_a"] and d_["lines"] > 10 and open(os.path.join(jdN, "marker.txt")).read() == "x", out_[:400])
+open(os.path.join(jdN, "tools.py"), "w", encoding="utf-8").write(TOOLS_N)
+check("N 6 list_functions is one of the builder's tools and not the test writer's", "list_functions" in [t[0] for t in CTN.TOOLS] and "list_functions" not in [t[0] for t in CTN.TOOLS_TESTS], "")
+check("N 6 the kit tells the builder never to read tools.py whole and to use list_functions", "Never read `tools.py` whole" in k3n and "`list_functions`" in k3n, "")
+# N 3: the fixer can always dispute: tests that failed stay readable after the builder's first edit
+WN = [{"card": "sh", "name": "upper", "slots": {"Text": "ab"}, "expect": {"status": "ok", "gives_includes": {"Out": "AB"}}}, {"card": "sh", "name": "empty", "slots": {"Text": ""}, "expect": {"status": "empty", "creates_nothing": True}},
+      {"card": "sh", "name": "blank wrongly ok", "slots": {"Text": "  "}, "expect": {"status": "ok"}}]
+s, r = api("POST", jp(JN, "tests/save"), {"tests": WN}, claude=True); check("N 3 (setup) tests are saved", s == 200, r)
+s, r = api("POST", jp(JN, "tests/run"), {"wait": True}); check("N 3 (setup) a round of tests has one failure (a wrong test)", s == 200 and r["totals"]["fail"] == 1, r)
+s, f = api("GET", jp(JN, "tests/failures"), claude=True); fid = (f["failing"] or [{}])[0].get("id")
+check("N 3 right after a test round run from the page, read_failures lists the failure with its id", len(f["failing"]) == 1 and fid, f)
+open(os.path.join(jdN, "tools.py"), "a", encoding="utf-8").write("\n# an edit by the fixer\n")
+s, tv = api("GET", jp(JN, "tests")); check("N 3 the fixer's first edit makes every result outdated (this is what emptied the list before)", all(x["status"] == "not run" and x["result_outdated"] for x in tv["tests"] if x["kind"] == "tool"), [x["status"] for x in tv["tests"]])
+s, f2 = api("GET", jp(JN, "tests/failures"), claude=True)
+check("N 3 ...but read_failures still lists the round's failure with the same id (it was empty before: a round run from the page was never kept)", [x["id"] for x in f2["failing"]] == [fid] and f2.get("frozen") is True, f2)
+SV.unfreeze_failures(SV.get_job(JN)); s, f3 = api("GET", jp(JN, "tests/failures"), claude=True)
+check("N 3 when no round is kept and results are outdated, the empty list says why instead of looking like no failures", f3["failing"] == [] and "out of date" in (f3.get("note") or ""), f3)
+s, r = api("POST", jp(JN, "tests/run"), {"wait": True}); s, f4 = api("GET", jp(JN, "tests/failures"), claude=True)
+check("N 3 a new round replaces the kept list with its own", [x["id"] for x in f4["failing"]] == [fid], f4)
+# the loop: a fix pass reads the failures before and after it edits, and disputes
+SEEN_N = {}
+def fake_pass_n(j, L, role, message):
+    if role == "fix":
+        SEEN_N["before"] = [x["id"] for x in SV.api_failures(j)["failing"]]
+        open(os.path.join(job_dir_n, "tools.py"), "a", encoding="utf-8").write("\n# fixer edit %d\n" % L["round"])
+        SEEN_N["after"] = [x["id"] for x in SV.api_failures(j)["failing"]]
+        s_, r_ = api("POST", jp(JN, "tests/dispute"), {"id": SEEN_N["after"][0], "why": "the test expects the wrong thing"}, claude=True) if SEEN_N["after"] else (0, None); SEEN_N["dispute"] = s_
+    return {"is_error": False, "stopped": False, "deadline": False, "cost": 0.0}, {}, "fake-n"
+job_dir_n = jdN; jn = SV.get_job(JN); orig_n = SV.loop_pass; SV.loop_pass = fake_pass_n
+try:
+    LN = {"active": True, "stop": False, "st": None, "state": "running", "reason": None, "after_turn": None, "stage": None, "round": 0, "fix_rounds": 1, "stages": [], "failing": [], "counts": None, "problems": [], "passes": 0, "cost": 0.0, "started": "x", "ended": None, "untested": []}
+    SV.validate_loop(jn, LN)
+finally: SV.loop_pass = orig_n
+check("N 3 in the loop, a fix pass reads the same failing ids before and after it edits a tool, and can dispute one of them", SEEN_N.get("before") == [fid] and SEEN_N.get("after") == [fid] and SEEN_N.get("dispute") == 200, (SEEN_N, LN["state"], LN["reason"]))
+# the other cause: two rounds saved in the same second. Plain name order put <time>-2.json before <time>.json, so the second round's results were hidden behind the first's and read_failures looked empty
+tdr = tempfile.mkdtemp(prefix="gt_res_"); os.makedirs(os.path.join(tdr, "results"))
+for i in range(12): TK.save_result(tdr, [{"id": "x", "outcome": "fail" if i == 11 else "pass", "n": i}], {"tests": 1})
+lat, _ = TK.latest_by_id(tdr); names_ = sorted(os.listdir(os.path.join(tdr, "results")), key=TK.result_order)
+check("N 3 a round saved in the same second as the one before it is the newest (12 rounds in a row: -10, -11 and -12 come after -9)", lat["x"]["n"] == 11 and lat["x"]["outcome"] == "fail", (lat, names_[-3:]))
+check("N 3 result file names sort by time, then by their number", sorted(["20261204-050505-10.json", "20261204-050505-2.json", "20261204-050505.json", "20261204-050504-3.json"], key=TK.result_order) == ["20261204-050504-3.json", "20261204-050505.json", "20261204-050505-2.json", "20261204-050505-10.json"])
+shutil.rmtree(tdr, ignore_errors=True)
+# N 7: tool tests side by side
+TOOLS_S = "import time\ndef slow(slots):\n    time.sleep(1.0)\n    return 'ok', {'N': slots.get('Text', '')}\n"
+cs_ = [{"id": "in", "label": "Request", "kind": "input", "value": "hi", "prefix": "Request:\n", "cap": 40, "gives": ["Request"], "next": [{"to": "sl"}]},
+       card_tool("sl", "slow", [dict(W("@end", "ok"), means="always ok; nothing is written"), W("@ask", "anything else")], [{"name": "Text", "who": "you", "from": "in", "send": False, "cap": 40}], does="Waits a second.", gives=["N"], label="Slow")]
+JS = "zz-tt-slow"; jdS = mkdir_job(JS, tree_of(cs_), TOOLS_S); jsl = SV.get_job(JS)
+api("POST", jp(JS, "tests/save"), {"tests": [{"card": "sl", "name": "case %d" % i, "slots": {"Text": "t%d" % i}, "expect": {"status": "ok", "gives_includes": {"N": "t%d" % i}}} for i in range(8)]}, claude=True)
+def round_s(workers, stop_after=None):
+    SV.tool_workers = lambda: workers; prog = {}; t0 = time.time()
+    r_ = SV.run_tests(jsl, None, prog, (lambda: time.time() - t0 > stop_after) if stop_after else (lambda: False)); return r_, time.time() - t0, prog
+real_workers = SV.tool_workers
+try:
+    r1_, t1_, p1_ = round_s(1); r4_, t4_, p4_ = round_s(4); rs_, ts_, ps_ = round_s(4, 1.5)
+finally: SV.tool_workers = real_workers
+ids1 = [x["id"] for x in r1_[0]]; ids4 = [x["id"] for x in r4_[0]]
+check("N 7 tool tests run side by side: 9 tests of one second take about 3 s with 4 at a time, not 9 s", t1_ >= 8.5 and t4_ < 0.6 * t1_, (round(t1_, 1), round(t4_, 1)))
+check("N 7 the results, their order and the totals are the same as one at a time", ids1 == ids4 and len(ids4) == 9 and r1_[1] == r4_[1] and r4_[1]["pass"] == 9 and [x["outcome"] for x in r1_[0]] == [x["outcome"] for x in r4_[0]] and p4_["done"] == p4_["total"] == 9, (ids1, ids4, r4_[1], p4_))
+check("N 7 the stop button ends a round of side-by-side tests at once and gives nothing back", rs_ is None and ts_ < 6, (rs_, round(ts_, 1)))
+check("N 7 the number of tests side by side is at most 4 and fewer on a PC with few cores", SV.tool_workers() == max(1, min(4, (os.cpu_count() or 2) // 2)) and 1 <= SV.tool_workers() <= 4, SV.tool_workers())
+check("N 7 tests that call the local model stay one at a time (only tool tests are given to the pool)", 'todo = [k for k, t in enumerate(sel) if t.get("kind") == "tool"' in open(os.path.join(DASH, "server.py"), encoding="utf-8").read(), "")
+shutil.rmtree(jdS, ignore_errors=True); shutil.rmtree(jdN, ignore_errors=True)
+
+
+# N 8: a digest of what earlier passes read from the source folder, given with the builder's first call (get_job)
+srcd = tempfile.mkdtemp(prefix="gt_src_"); open(os.path.join(srcd, "RULES.md"), "w").write("\n# The rules of this folder\nline two\n"); os.makedirs(os.path.join(srcd, "sub")); open(os.path.join(srcd, "sub", "notes.txt"), "w").write("plain first line\n")
+open(os.path.join(srcd, "bin.dat"), "wb").write(bytes([0, 1, 2]))
+JD8 = "zz-tt-digest"; jd8 = mkdir_job(JD8, tree_of(cards_n(True)), TOOLS_N, {"source": srcd}); j8 = SV.get_job(JD8)
+def fake_turn(tid, paths):
+    d_ = os.path.join(jd8, "claude", "turns"); os.makedirs(d_, exist_ok=True)
+    rows_ = [{"type": "gaiatree_start", "message": "x"}, {"type": "assistant", "message": {"content": [{"type": "text", "text": "hello"}] + [{"type": "tool_use", "id": "t%d" % k, "name": nm, "input": {"file_path": p_}} for k, (nm, p_) in enumerate(paths)]}}, {"type": "result", "result": "done"}]
+    open(os.path.join(d_, tid + ".jsonl"), "w", encoding="utf-8").write("\n".join(json.dumps(x) for x in rows_) + "\n")
+s, i0 = api("GET", jp(JD8, "info"), claude=True); check("N 8 before any pass the job facts carry no digest", s == 200 and "already_read_from_source" not in i0, i0)
+fake_turn("20261204-010101", [("Read", os.path.join(srcd, "RULES.md")), ("Read", SECRET), ("Read", os.path.join(srcd, "sub", "notes.txt")), ("Edit", os.path.join(srcd, "sub", "other.txt")), ("Read", os.path.join(srcd, "sub"))])
+SV.digest_source_reads(j8, "turns", "20261204-010101")
+s, i1 = api("GET", jp(JD8, "info"), claude=True); dg = {x["file"]: x for x in i1.get("already_read_from_source") or []}
+check("N 8 after a pass the first call lists the source files it read, with size and first line (a heading loses its #), and nothing from outside the source folder", set(dg) == {"RULES.md", "sub/notes.txt"} and dg["RULES.md"]["starts"] == "The rules of this folder" and dg["RULES.md"]["size"] == os.path.getsize(os.path.join(srcd, "RULES.md")) and dg["sub/notes.txt"]["starts"] == "plain first line", i1.get("already_read_from_source"))
+check("N 8 the digest sits in the job's claude folder and tells the builder not to open a file just to find out what it is", os.path.isfile(os.path.join(jd8, "claude", "source_digest.json")) and "do not need to open one just to find out" in i1.get("already_read_note", ""), i1.get("already_read_note"))
+fake_turn("20261204-020202", [("Read", os.path.join(srcd, "bin.dat")), ("Read", os.path.join(srcd, "RULES.md"))]); time.sleep(1.1); SV.digest_source_reads(j8, "turns", "20261204-020202")
+s, i2 = api("GET", jp(JD8, "info"), claude=True); dg2 = i2["already_read_from_source"]
+check("N 8 a later pass adds to it (a binary file is named as one) and the file read again moves to the front", [x["file"] for x in dg2][:2] == ["RULES.md", "bin.dat"] and len(dg2) == 3 and [x for x in dg2 if x["file"] == "bin.dat"][0]["starts"] == "(not a text file)", dg2)
+os.remove(os.path.join(srcd, "sub", "notes.txt")); s, i3 = api("GET", jp(JD8, "info"), claude=True)
+check("N 8 a file that is gone from the source folder is no longer listed", "sub/notes.txt" not in [x["file"] for x in i3["already_read_from_source"]], i3["already_read_from_source"])
+CTN.ARGS = types.SimpleNamespace(job=JD8, port=PORT, role="build"); check("N 8 the builder's get_job tool shows it", "already_read_from_source" in CTN.get_job({}) and "RULES.md" in CTN.get_job({}))
+JN2 = "zz-tt-nosrc"; mkdir_job(JN2, tree_of(cards_n(True)), TOOLS_N); SV.digest_source_reads(SV.get_job(JN2), "turns", "x")
+check("N 8 a job with no source folder keeps no digest and nothing fails", not os.path.exists(os.path.join(JOBS, JN2, "claude", "source_digest.json")))
+shutil.rmtree(srcd, ignore_errors=True)
+for jj in (JD8, JN2): shutil.rmtree(os.path.join(JOBS, jj), ignore_errors=True)
+
+# ======================================================== hardening pass O: one race, tests that never ran, paths in tests, disputes back to the test writer
+import server as SV
+SV.ARGS = types.SimpleNamespace(jobs=JOBS, tree=None, tools=None, runs=None, port=PORT)
+import threading as _thO
+from concurrent.futures import ThreadPoolExecutor as _PoolO
+TOOLS_O = "def ok_tool(slots):\n    return 'ok', {}\n"
+jdO = mkdir_job("zz-tt-o", tree_of([card_tool("a", "ok_tool", [W("@end", "ok")], does="does nothing")]), TOOLS_O, {"allow": {}}); tpO = os.path.join(jdO, "tree.json"); cO = json.load(open(tpO))["blocks"][0]
+fkO = types.SimpleNamespace(id="zz-owner-o")
+
+# ---- item 1a: the race. Ending a process (reap, kill_tree) must close its job handle once and only once, whatever number of threads do it at the same moment
+class Done:
+    def __init__(self, pid): self.pid = pid
+    def poll(self): time.sleep(0.001); return 0   # slow, so that the threads really overlap (the old reap closed a handle twice then)
+closed = []; real_close = SV._close_job; SV._close_job = lambda h: closed.append(h)
+try:
+    SV._OWNED.clear()
+    for k in range(60): SV._OWNED[900000 + k] = (Done(900000 + k), 5000 + k)
+    bar = _thO.Barrier(8)
+    def reap_together(): bar.wait(); SV.reap()
+    ths = [_thO.Thread(target=reap_together) for _ in range(8)]
+    for t in ths: t.start()
+    for t in ths: t.join()
+    check("O 1a reap called by 8 threads at once closes each finished process's job handle exactly once (a second close of the same handle number closes a handle that now belongs to something else: Bad file descriptor)", sorted(closed) == [5000 + k for k in range(60)] and not SV._OWNED, (len(closed), len(set(closed))))
+    SV._OWNED[900100] = (Done(900100), 7001); closed.clear()
+    ths = [_thO.Thread(target=lambda: SV.kill_tree(Done(900100), 1)) for _ in range(6)] + [_thO.Thread(target=SV.reap) for _ in range(4)]
+    for t in ths: t.start()
+    for t in ths: t.join()
+    check("O 1a kill_tree and reap at the same moment close the handle once", closed == [7001], closed)
+finally: SV._close_job = real_close; SV._OWNED.clear()
+check("O 1a spawn and the owned-process table are guarded by locks", hasattr(SV, "_OWN_LOCK") and hasattr(SV, "_SPAWN_LOCK"))
+# the stress: 40 quick tool tests through a pool of 4, three times over, while other threads start and end processes
+stop_noise = [0]; noise_err = []
+def noise():
+    while not stop_noise[0]:
+        try:
+            q = SV.spawn([sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE); q.communicate(); SV.kill_tree(q)
+        except Exception as ex: noise_err.append(repr(ex))
+        SV.reap()
+nts = [_thO.Thread(target=noise, daemon=True) for _ in range(3)]
+for t in nts: t.start()
+bad_o = []
+try:
+    for rnd in range(3):
+        with _PoolO(max_workers=4) as pool:
+            res_o = list(pool.map(lambda _: TK.run_tool_test(jdO, tpO, cO, TK.smoke_test(cO), owner=SV.tool_owner(fkO)), range(40)))
+        bad_o += [x for x in res_o if x["outcome"] != "pass"]
+finally: stop_noise[0] = 1
+check("O 1a 120 quick tool tests, 4 at a time, with other threads starting and ending processes: every one runs and passes", not bad_o and not noise_err, (bad_o[:2], noise_err[:2]))
+
+# ---- item 1b: a test that never ran is not a failed test
+class Attempts:
+    def __init__(self, plan): self.plan = list(plan); self.n = 0
+    def spawn(self, cmd, **kw):
+        self.n += 1; how = self.plan.pop(0) if self.plan else "real"
+        if how == "oserror": raise OSError(9, "Bad file descriptor")
+        if how == "dies": return subprocess.Popen([sys.executable, "-c", "import sys; sys.stderr.write('died at start')"], **kw)
+        return SV.spawn(cmd, **kw)
+def run_plan(plan):
+    a = Attempts(plan); r = TK.run_tool_test(jdO, tpO, cO, TK.smoke_test(cO), owner=dict(SV.tool_owner(fkO), spawn=a.spawn)); return r, a.n
+r, n = run_plan(["oserror", "real"]); check("O 1b a process that could not be started is run again once by itself, and then passes", r["outcome"] == "pass" and n == 2, (r, n))
+r, n = run_plan(["dies", "real"]); check("O 1b a process that died before it gave a result is run again once by itself, and then passes", r["outcome"] == "pass" and n == 2, (r, n))
+r, n = run_plan(["oserror", "oserror"]); check("O 1b two start failures: the outcome is 'noran' (did not run) with the reason in plain words, and it is not a fail", r["outcome"] == "noran" and r["answer"] == "(did not run)" and "Bad file descriptor" in r["reason"] and "not with the card" in r["reason"] and n == 2, (r, n))
+r, n = run_plan(["dies", "dies"]); check("O 1b a process that dies twice before giving a result is 'noran' too, with what it said", r["outcome"] == "noran" and "died at start" in r["reason"] and n == 2, (r, n))
+r, n = run_plan([]); check("O 1b a normal test is started once", r["outcome"] == "pass" and n == 1, (r, n))
+TOOLS_RAISE = "def ok_tool(slots):\n    raise ValueError('a real failure of the tool')\n"
+open(os.path.join(jdO, "tools.py"), "w", encoding="utf-8").write(TOOLS_RAISE)
+r, n = run_plan([]); check("O 1b a tool that raises is still a failed test (the runner gave a result), not 'did not run', and it is not run twice", r["outcome"] == "fail" and "a real failure of the tool" in r["reason"] and n == 1, (r, n))
+open(os.path.join(jdO, "tools.py"), "w", encoding="utf-8").write("import os\ndef ok_tool(slots):\n    os._exit(3)\n")
+r, n = run_plan([]); check("O 1b a tool that ends the process after it was called is a failed test of the tool (not 'did not run') and is not run twice", r["outcome"] == "fail" and "before it gave an answer" in r["reason"] and n == 1, (r, n))
+open(os.path.join(jdO, "tools.py"), "w", encoding="utf-8").write(TOOLS_O)
+# how the program treats it
+tdO = os.path.join(jdO, "tests"); os.makedirs(tdO, exist_ok=True)
+noran_row = {"id": TK.smoke_test(cO)["id"], "card": "a", "outcome": "noran", "answer": "(did not run)", "reason": "the test process could not be started: x", "seconds": 0, "fp": TK.tool_fingerprint(cO, TK.smoke_test(cO), jdO)}
+TK.save_result(tdO, [noran_row], {"tests": 1, "pass": 0, "fail": 0, "error": 0, "stale": 0, "noran": 1, "disputed": 0})
+TOk = json.load(open(tpO)); vO = TK.view(tdO, TOk, None, jdO, SV.tool_names(SV.get_job("zz-tt-o"))); rowO = next(x for x in vO["tests"] if x["card"] == "a")
+check("O 1b the view reads a 'noran' result as not run yet (never as a failure), and says why", rowO["status"] == "not run" and rowO["outcome"] is None and rowO["did_not_run"] and vO["totals"]["fail"] == 0 and vO["totals"]["not_run"] == 1, rowO)
+vdO = TK.validity(tdO, TOk, None, jdO, SV.tool_names(SV.get_job("zz-tt-o")))
+check("O 1b validation treats it like 'not run yet' and says it was a problem with the program or the computer", vdO["state"] == "not_validated" and any(x["key"] == "not_run" and "could not be run" in x["text"] and "not with the cards" in x["text"] for x in vdO["reasons"]), vdO)
+s, fl = api("GET", jp("zz-tt-o", "tests/failures"), claude=True); check("O 1b the builder's list of failing tests does not hold it", s == 200 and fl["failing"] == [], fl)
+s, tvO = api("GET", jp("zz-tt-o", "tests")); check("O 1b the Tests view over the web gives the reason on the row", any(x.get("did_not_run") for x in tvO["tests"]), "")
+
+# the loop: a test that never ran is run again by itself and the builder is never asked about it
+JO = "zz-tt-oloop"; make_e(JO); jo = SV.get_job(JO); tdl = SV.tests_dir(jo); CO = []
+def pass_o(j, L, role, message):
+    CO.append((role, message)); T = SV.load_tree(j)
+    if role == "tests":
+        infos = {i["id"]: i for i in TK.all_targets(T, TK.load(tdl), SV.tool_names(j))}
+        tests = [{"card": c, "name": "case %d" % k, "why": "x", "sample": sm, "expect": ex} for c, rows in GOOD.items() for k, (sm, ex) in enumerate(rows)]
+        res, errs = TK.save_batch(tdl, infos, tests, [], T); assert not errs, errs
+    return {"is_error": False, "stopped": False, "deadline": False, "cost": 0.01}, {}, "fake-o-" + str(len(CO))
+real_rtt = SV.TK.run_tool_test; calls_rtt = {}; MODE = {"m": "once"}
+def flaky(jd_, tp_, card_, test_, **kw):
+    k = (card_["id"], test_.get("name")); calls_rtt[k] = calls_rtt.get(k, 0) + 1
+    if card_["id"] == "touch" and (MODE["m"] == "always" or calls_rtt[k] == 1): return {"outcome": "noran", "answer": "(did not run)", "reason": "the test process could not be started under the program's control: [Errno 9] Bad file descriptor (tried twice). This is a problem with the program or the computer, not with the card.", "seconds": 0}
+    return real_rtt(jd_, tp_, card_, test_, **kw)
+orig_pass_o = SV.loop_pass; SV.loop_pass = pass_o; SV.TK.run_tool_test = flaky
+try:
+    L = new_loop(); SV.validate_loop(jo, L)
+    check("O 1b the loop runs the tests that did not run again, by itself, and ends validated; the builder is never asked", L["state"] in ("validated", "validated_gaps") and [c[0] for c in CO] == ["tests"], (L["state"], L["reason"], [c[0] for c in CO]))
+    check("O 1b ...and no round was counted for it", not any(g["kind"] == "fix" for g in L["stages"]) and L["round"] == 0, L["stages"][-2:])
+    MODE["m"] = "always"; CO.clear(); calls_rtt.clear(); shutil.rmtree(os.path.join(JOBS, JO, "tests", "results"), ignore_errors=True)
+    L = new_loop(); SV.validate_loop(jo, L)
+    check("O 1b if the tests still cannot run after that the loop stops with an error in plain words (the program or the PC, not the cards) and never asks the builder", L["state"] == "error" and "could not be run" in L["reason"] and "problem with the program or this computer, not with the cards" in L["reason"] and not any(c[0] == "fix" for c in CO), (L["state"], L["reason"], [c[0] for c in CO]))
+finally: SV.loop_pass = orig_pass_o; SV.TK.run_tool_test = real_rtt
+shutil.rmtree(os.path.join(JOBS, JO), ignore_errors=True)
+
+# ---- item 2: paths in tests
+slot_card = {"id": "pp", "label": "pp", "type": "tool", "tool": {"name": "path_tool", "does": "reads the file named in Data file and says how many lines it has"}, "slots": [{"name": "Data file", "who": "from", "path": True, "send": False, "cap": 10}, {"name": "Note", "who": "from", "send": False, "cap": 10}],
+             "gives": [], "next": [W("@end", "ok"), W("@ask", "missing")], "samples": [{"name": "one file", "files": ["a.csv"], "slots": {"Data file": "{samples}/a.csv"}, "note": "one small file"}]}
+TOOLS_P = "def path_tool(slots):\n    return 'ok', {}\n"
+jdP = mkdir_job("zz-tt-paths", tree_of([slot_card]), TOOLS_P, {"allow": {}}); SK.save_sample(jdP, "pp", "a.csv", text="x\n")
+def t_(name, slots, sample="one file", expect=None): return {"card": "pp", "name": name, "why": "x", "sample": sample, "slots": slots, "expect": expect or {"status": "ok"}}
+base_ok = [t_("plain", {}), t_("with a work path", {"Note": "{work}/sub/../ok.txt"}, None), t_("with a samples path", {"Data file": "{samples}/a.csv"}, None)]
+s, r = api("POST", jp("zz-tt-paths", "tests/save"), {"tests": base_ok}, claude=True); check("O 2b tests whose paths are built from {samples} and {work} (even with a .. that stays inside) are saved", s == 200 and r["saved"] == 3, (s, r))
+for nm, slots in (("dotdot", {"Note": "../outside.txt"}), ("dotdot in a path slot", {"Data file": "../../secret.csv"}), ("climbs out of work", {"Note": "{work}/../../x"}), ("absolute drive path", {"Note": "C:\\Windows\\win.ini"}), ("absolute inside text", {"Note": "read C:\\Users\\x\\y.txt now"}), ("network path", {"Data file": "\\\\server\\share\\f.csv"}), ("home", {"Data file": "~/f.csv"}), ("slash", {"Note": "/etc/passwd"})):
+    s, r = api("POST", jp("zz-tt-paths", "tests/save"), {"tests": base_ok + [t_(nm, slots, None)]}, claude=True)
+    check("O 2b save_tests refuses a test with a slot value the harness would refuse (%s), names the test and the rule, and saves nothing" % nm, s == 400 and nm in r["error"] and "harness refuses" in r["error"] and "{samples} and {work}" in r["error"] and "Nothing was saved" in r["error"], (s, r))
+s, r = api("POST", jp("zz-tt-paths", "tests/save"), {"tests": base_ok + [t_("dots", {"Note": "../x"}, None)]}, claude=True); check("O 2b the refusal names which rule: .. for a climbing path", ".. that climbs out" in r["error"], r)
+s, r = api("POST", jp("zz-tt-paths", "tests/save"), {"tests": base_ok + [t_("abs", {"Note": "C:\\x\\y"}, None)]}, claude=True); check("O 2b ...and a path that is not inside the sandbox for an absolute one", "not inside the sandbox" in r["error"], r)
+s, tvP = api("GET", jp("zz-tt-paths", "tests")); check("O 2b the three good tests are still the saved ones (the refused calls changed nothing)", len([x for x in tvP["tests"] if x["made_by"] == "test writer"]) == 3, [x["name"] for x in tvP["tests"]])
+kit_o = open(os.path.join(POC, "kit", "tests", "01_test_writer.md"), encoding="utf-8").read()
+check("O 2a the test writer's kit says what the harness refuses in a slot value, that a test must not try to prove a tool refuses a path, and that paths are built from {samples} and {work}", all(x in kit_o for x in ("What the program refuses in a test's slot values", "`..`", "drive letter", "network path", "inside the sandbox", "Never write a test that tries to prove the tool refuses a path", "Build every path in a test from `{samples}` and `{work}`")), "")
+shutil.rmtree(jdP, ignore_errors=True)
+
+# ---- item 3: a dispute goes back to the test writer once, before it goes to a person
+JQ = "zz-tt-odisp"; make_e(JQ); jq = SV.get_job(JQ); tdq = SV.tests_dir(jq); CQ = []; ROUND = {"fix": 0}; WORDS = {}
+BAD = [("bad one", {"status": "ok"}), ("bad two", {"status": "ok", "gives_includes": {"Count": "9"}}), ("bad three", {"status": "ok", "creates_nothing": True})]
+def pass_q(j, L, role, message):
+    CQ.append((role, message)); T = SV.load_tree(j)
+    if role == "tests" and "answer_dispute" in message:
+        WORDS["msg"] = message; ids = re.findall(r"Test id: (\S+)", message)
+        out = []
+        for i in ids:
+            if "bad-one" in i: out.append(SV.do_dispute_answer(j, {"id": i, "action": "withdraw", "why": "the interface never promises ok for nothing saved", "replacement": {"name": "fixed one", "why": "nothing saved", "sample": None, "expect": {"status": "no_state"}}}))
+            else: out.append(SV.do_dispute_answer(j, {"id": i, "action": "keep", "why": "the line says it counts the rows, so a count is promised"}))
+        WORDS["answers"] = out
+    elif role == "tests":
+        infos = {i["id"]: i for i in TK.all_targets(T, TK.load(tdq), SV.tool_names(j))}
+        tests = [{"card": c, "name": "case %d" % k, "why": "x", "sample": sm, "expect": ex} for c, rows in GOOD.items() for k, (sm, ex) in enumerate(rows)] + [{"card": "rd", "name": n, "why": "this one is a test of the count", "sample": None, "expect": ex} for n, ex in BAD]
+        res, errs = TK.save_batch(tdq, infos, tests, [], T); assert not errs, errs
+    elif role == "fix":
+        ROUND["fix"] += 1; tid_ = lambda n: "rd-" + n.replace(" ", "-")
+        for n in (("bad one", "bad two") if ROUND["fix"] == 1 else ("bad three",)): TK.raise_dispute(tdq, tid_(n), "this test expects %s, which the card never promised" % n)
+    return {"is_error": False, "stopped": False, "deadline": False, "cost": 0.01}, {}, "fake-q-" + str(len(CQ))
+orig_pass_q = SV.loop_pass; SV.loop_pass = pass_q
+try:
+    L = new_loop(); SV.validate_loop(jq, L)
+    roles = [c[0] for c in CQ]
+    check("O 3 the loop: writer, tests run and fail, the builder disputes, then the TEST WRITER reads the disputes (one pass), then tests run again", roles[:3] == ["tests", "fix", "tests"] and "answer_dispute" in CQ[2][1], roles)
+    kinds = [g["kind"] for g in L["stages"]]; dg = next((g for g in L["stages"] if g["kind"] == "disputes"), {})
+    check("O 3 the stage record says how many were asked, which were withdrawn and which kept", kinds.index("disputes") > kinds.index("fix") and dg.get("asked") == 2 and dg.get("withdrawn") == ["bad one"] and dg.get("kept") == ["bad two"] and dg.get("unanswered") == [], (kinds, dg))
+    m = WORDS["msg"]
+    check("O 3 the writer's message gives each disputed test, what it expects and the builder's reason, and nothing about how the cards are built", "bad-one" in m and "bad-two" in m and "this test expects bad one, which the card never promised" in m and "It expects: status \"ok\"" in m and "does text" not in m and "adds exactly" not in m and "tools.py" not in m, m)
+    check("O 3 the writer was not told to save tests in that pass", "Do not call save_tests" in m, m)
+    tvq = TK.view(tdq, SV.load_tree(jq), None, SV.job_dir(jq), SV.tool_names(jq)); byn = {x["name"]: x for x in tvq["tests"]}
+    check("O 3 a withdrawn test is out of the tests, and a corrected test for the same case is in", "bad one" not in byn and byn["fixed one"]["status"] == "pass" and "bad two" in byn, sorted(byn))
+    wd = tvq["withdrawn"]
+    check("O 3 a withdrawn test is kept in the records as withdrawn with both reasons (and its expectation, and the corrected test's id)", len(wd) == 1 and wd[0]["name"] == "bad one" and "never promised" in wd[0]["builder_why"] and "interface never promises ok" in wd[0]["writer_why"] and wd[0]["replaced_by"] and wd[0]["expected"], wd)
+    check("O 3 a kept test stays disputed (waiting for the user), with the writer's line beside the builder's reason", byn["bad two"]["status"] == "disputed" and byn["bad two"]["dispute"]["writer_says"] == "keep" and "counts the rows" in byn["bad two"]["dispute"]["writer_why"] and "never promised" in byn["bad two"]["dispute"]["why"], byn["bad two"]["dispute"])
+    check("O 3 the test writer is asked once per loop: a dispute raised in a later fix round is not sent back (3 passes by the writer's kind: write, review; the second fix is the builder's)", [c[0] for c in CQ] == ["tests", "fix", "tests", "fix"] and L["state"] == "failing", ([c[0] for c in CQ], L["state"], L["reason"]))
+    dsp = {x["name"]: x for x in (SV.api_validation(jq) or {}).get("disputes") or []}
+    check("O 3 the loop's saved state lists the writer's line next to the builder's for each test still waiting", "counts the rows" in (dsp.get("bad two") or {}).get("writer_why", "") and "never promised" in (dsp.get("bad two") or {}).get("why", "") and "bad three" in dsp and not dsp["bad three"].get("writer_why"), dsp)
+    # the 'withdrawn' list reaches the page's data
+    s, tvw = api("GET", jp(JQ, "tests")); check("O 3 the Tests view over the web carries the withdrawn list", s == 200 and len(tvw["withdrawn"]) == 1, tvw.get("withdrawn"))
+    # who can answer
+    s, r = api("POST", jp(JQ, "tests/dispute/answer"), {"id": "rd-bad-three", "action": "withdraw", "why": "x"}); check("O 3 the page cannot withdraw a test", s == 403, (s, r))
+    s, r = api("POST", jp(JQ, "tests/dispute/answer"), {"id": "rd-bad-three", "action": "withdraw", "why": "x"}, claude=True); check("O 3 the builder (its own token) cannot withdraw a test", s == 403 and "builder cannot withdraw" in r["error"], (s, r))
+    class Fk2:
+        def __init__(self, tok, cmd, path): self.headers = {"X-GaiaTree-Token": tok}; self.command = cmd; self.path = path
+    SV.TEST_GRANTS["tok-o"] = JQ
+    check("O 3 a test writer's token is accepted for the answer route on its own job only", SV.H.token_ok(Fk2("tok-o", "POST", "/api/job/%s/tests/dispute/answer" % JQ)) == "tests" and SV.H.token_ok(Fk2("tok-o", "POST", "/api/job/other/tests/dispute/answer")) is None and SV.H.token_ok(Fk2("tok-o", "POST", "/api/job/%s/tests/dispute/resolve" % JQ)) is None, "")
+    SV.TEST_GRANTS.pop("tok-o", None)
+    SV.DISPUTE_REVIEW.pop(JQ, None); r_ = SV.do_dispute_answer(jq, {"id": "rd-bad-three", "action": "keep", "why": "x"}); check("O 3 answering a dispute outside the dispute stage is refused", r_[0] == 400 and "not asked" in r_[1]["error"], r_)
+    SV.DISPUTE_REVIEW[JQ] = {"rd-bad-three"}; r_ = SV.do_dispute_answer(jq, {"id": "nope", "action": "keep", "why": "x"}); SV.DISPUTE_REVIEW.pop(JQ, None); check("O 3 answering a test that was not named is refused", r_[0] == 400, r_)
+    # withdrawing needs a reason, a known action and a good replacement; a bad replacement changes nothing
+    SV.DISPUTE_REVIEW[JQ] = {"rd-bad-three"}
+    for body, why in (({"id": "rd-bad-three", "action": "withdraw", "why": ""}, "no reason"), ({"id": "rd-bad-three", "action": "drop", "why": "x"}, "an unknown action"), ({"id": "rd-bad-three", "action": "withdraw", "why": "x", "replacement": {"name": "r", "sample": None, "expect": {"status": "no_such_status"}}}, "a replacement with a status the card does not list")):
+        r_ = SV.do_dispute_answer(jq, body); check("O 3 a withdraw with %s is refused and nothing changes" % why, r_[0] == 400 and any(x["name"] == "bad three" for x in TK.view(tdq, SV.load_tree(jq), None, SV.job_dir(jq), SV.tool_names(jq))["tests"]), r_)
+    SV.DISPUTE_REVIEW.pop(JQ, None)
+finally: SV.loop_pass = orig_pass_q
+check("O 3 the test writer has answer_dispute and the builder does not", "answer_dispute" in [t[0] for t in CT.TOOLS_TESTS] and "answer_dispute" not in [t[0] for t in CT.TOOLS], "")
+kit_q = open(os.path.join(POC, "kit", "tests", "02_disputes.md"), encoding="utf-8").read()
+check("O 3 the kit tells the writer when to withdraw (the interface does not promise it, or a harness rule is broken) and when to keep (the interface does promise it)", all(x in kit_q for x in ("Withdraw the test", "does not promise", "rule of the test harness", "Keep the test", "does promise what the test expects", "answer_dispute", "replacement")) and "02_disputes" not in kit_q, "")
+check("O 3 the test writer's pass gets that kit part (kit_text('tests') holds it)", "When you are asked about a disputed test" in SV.kit_text("tests") and "When you are asked about a disputed test" not in SV.kit_text(), "")
+pgq = raw("GET", "/")[2].decode("utf-8")
+check("O 3 page: no innerHTML; the Tests tab shows the writer's line, the withdrawn list; the loop shows the review stage; a test that did not run shows why", "innerHTML" not in pgq and "The test writer says: " in pgq and "Withdrawn by the test writer" in pgq and "reviewing" in pgq and "Did not run: " in pgq and '"disputes"' in pgq)
+mq = re.findall(r"<script>(.*?)</script>", pgq, re.S); open(os.path.join(TMP, "pq.js"), "w", encoding="utf-8").write(mq[-1])
+nq = subprocess.run(["node", "--check", os.path.join(TMP, "pq.js")], capture_output=True, text=True) if shutil.which("node") else None
+if nq is not None: check("O 3 the page script parses (node --check)", nq.returncode == 0, nq.stderr[:300])
+shutil.rmtree(os.path.join(JOBS, JQ), ignore_errors=True); shutil.rmtree(jdO, ignore_errors=True)
+check("O no __pycache__ was made in the program folder", not [dp for dp, dn, fn in os.walk(POC) if "__pycache__" in dn and os.path.basename(dp) != "tests"], "")
 
 for d in (jd2, jd4, jd5): shutil.rmtree(d, ignore_errors=True)
 shutil.rmtree(TMP, ignore_errors=True); shutil.rmtree(d1, ignore_errors=True)

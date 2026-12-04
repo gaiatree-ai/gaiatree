@@ -14,7 +14,7 @@ Status: **alpha**. It works end to end on the author's Windows PC. Expect rough 
 ## What you can check before you trust it
 
 - **Every card shows its size before it runs.** The dashboard shows an estimate of each card's tokens next to the count measured on your model.
-- **The model can only choose a listed move.** On a pick card the local model answers with one letter or one line number, and code checks it. Anything else is asked again or stops. Its answer is never run as code.
+- **The model can only choose a listed move.** On a pick card the local model answers with one letter or one line number, and code checks it. On a card that fills fields, the model server is asked to hold the answer to the named fields, and code checks each one. Anything else is asked again or stops. Its answer is never run as code.
 - **Cards the model answers can be tested on your own model, and tool steps in a sandbox.** A job can be run before it is validated, so check the state the page shows (validated, stale, validated with gaps, or not validated) and any gaps it lists before you run it.
 - **The numbers are published per runtime and per machine**, processor-only included (below).
 
@@ -64,8 +64,8 @@ The setup script checks that Python really runs, whether Claude Code is installe
 
 1. **Add a job.** Describe it, or pick a folder a Claude Code session works out of. A source folder is read-only to GaiaTree.
 2. **Claude lists what the job does.** You tick the things you want built.
-3. **Claude builds each thing as cards**: steps the local model answers (a pick or a short piece of writing), tool steps (small Python functions Claude writes), and stops that wait for your yes.
-4. **A separate Claude pass writes tests** from the cards' descriptions only, without seeing how they were built. For tool steps the builder supplies small made-up sample files, the test writer says what should come out, and each tool test runs in a throwaway sandbox. Your local model runs the card tests. Failures go back to the builder, up to three rounds.
+3. **Claude builds each thing as cards**: steps the local model answers (a pick, a short piece of writing, or a few named fields filled in one answer), tool steps (small Python functions Claude writes, or ready-made steps it only sets up: check a text against limits, go through a list one item at a time, save text), and stops that wait for your yes.
+4. **A separate Claude pass writes tests** from the cards' descriptions only, without seeing how they were built. For tool steps the builder supplies small made-up sample files, the test writer says what should come out, and each tool test runs in a throwaway sandbox. Your local model runs the card tests. Failures go back to the builder, up to three rounds. A test the builder disputes goes back to the test writer once; what is still disputed waits for you.
 5. **Run it.** Type a request, or set a loop. The local model picks the path and the next step on each card. A step that needs something from you stops and asks: a value to fill in, or a yes. Claude is told to put a stop that asks for your yes before any step that changes something outside your PC; the program warns about a missing one but does not force it.
 6. **Something breaks later?** The run stops at that card. Try the step again, start over, or call Claude back to fix just that card.
 
@@ -108,6 +108,7 @@ This alpha is our entry for AMD's Lemonade Developer Challenge. Lemonade serves 
 | Path | What |
 |---|---|
 | `runner.py`, `assemble.py`, `llm.py` | The engine: walks the cards, builds each card's text, talks to the local model |
+| `steps.py` | The ready-made steps (check text, go through a list, save text): the code that runs for a tool step whose tool name starts with @ |
 | `dashboard/` | The local web page and its server, the tools Claude Code is given, the write guard, the test kit |
 | `kit/` | The instructions Claude Code follows when it builds cards and when it writes tests |
 | `jobs/` | Your jobs, on your computer only (not in the repository) |

@@ -6,10 +6,14 @@ import runner as R
 import assemble as A
 import treeutil as TU
 import samplekit as SK
+import steps as ST
 
 ASK, FIN = "stop and ask", "finish"
 STEP, LINE, WRITES = "picks a next step", "picks a line", "writes"
 KEYS = {STEP: ("goes_to",), LINE: ("picks_line",), WRITES: ("max_words", "one_line", "includes_any", "includes_all", "excludes", "not_same_as")}
+FILLS = "fills fields"   # a write card that has fields: it answers once with all of them
+KEYS[WRITES] = KEYS[WRITES] + ("max_lines",)
+KEYS[FILLS] = ("field_is", "field_is_any", "field_empty", "field_includes", "field_excludes")
 LINE_NOTE = "The slot holds one candidate per line, each line numbered like '1) text'. The right answer is the number of one line."
 KEEP_RESULTS = 30
 MIN_TESTS = 8   # a card is only validated with at least this many current tests (the kit tells the test writer the same number)
@@ -42,7 +46,7 @@ def plain_line(T, card):
 
 def interface(T, b):
     nxt = [n for n in b.get("next") or [] if n]
-    kind = WRITES if b.get("type") == "write" else LINE if b.get("pick") == "data" else STEP
+    kind = (FILLS if A.fields_of(b) else WRITES) if b.get("type") == "write" else LINE if b.get("pick") == "data" else STEP
     inp = A.input_for(T, b); pc = A.path_of(T, b)
     slots = []
     for s in A.sent_slots(b):
@@ -52,8 +56,21 @@ def interface(T, b):
          "given": {"request": {"cap": inp.get("cap")} if inp else None, "slots": slots}}
     if kind == STEP: i["can_go_to"] = [{"label": wire_label(T, n), "line": plain_line(T, A.block_by(T, n.get("to") or ""))} for n in nxt]
     elif kind == LINE: i["note"] = LINE_NOTE
-    else: i["max_words"] = int(b.get("maxWords") or 12)
+    elif kind == FILLS: i["fields"] = fields_interface(b)
+    else:
+        i["max_words"] = int(b.get("maxWords") or 12)
+        if A.lines_of(b) > 1: i["max_lines"] = A.lines_of(b)   # only a card with more than one line shows it, so the interface of every other card is what it was
     return i
+
+def fields_interface(b):
+    """the fields of a card that fills fields, as the test writer sees them (name, kind, choices or max words, optional, means)"""
+    out = []
+    for f in A.fields_of(b):
+        d = {"name": f["name"], "kind": f["kind"], "optional": f["optional"], "means": f["means"]}
+        if f["kind"] == "choice": d["choices"] = list(f["choices"])
+        if f["kind"] == "text": d["max_words"] = f["maxWords"]
+        out.append(d)
+    return out
 
 def ihash(i):
     if isinstance(i, dict) and isinstance((i.get("given") or {}).get("slots"), list):   # the "fixed" mark is read from the slot's data and does not change the hash tests were saved under
@@ -110,6 +127,7 @@ def targets(T, saved=None):
 # ---------- tool steps: the interface the test writer sees, program-made smoke tests, the sandbox a tool test runs in, and judging
 PATH_NAME = re.compile(r"(?<![a-z])(path|paths|file|files|filename|folder|directory|dir|workbook|spreadsheet|tracker|csv|xlsx|docx|document)(?![a-z])")
 WORK_SLOT = "Work folder"
+READY_COVER = "ready-made step, tested with the program"
 
 def path_like_value(v):
     """does this fixed text look like a place on disk? (a drive or a folder separator, or a file name with an extension)"""
@@ -134,6 +152,12 @@ def tool_name_of(card): return ((card or {}).get("tool") or {}).get("name")
 def tool_cards(T, tool_names):
     """the tool steps whose function is in tools.py"""
     return [b for b in T["blocks"] if R.card_kind(b) == "tool" and tool_name_of(b) and tool_name_of(b) in (tool_names or ())]
+
+def ready_cards(T):
+    """the ready-made steps (tool name starts with @, see steps.py): tested with the program, so the test writer is never asked about them"""
+    return [b for b in T["blocks"] if R.card_kind(b) == "tool" and ST.known(tool_name_of(b))]
+
+def ready_infos(T): return {b["id"]: {"id": b["id"], "name": b["label"], "interface_hash": None, "needs_tests": False, "tests_now": 0} for b in ready_cards(T)}
 
 MAX_WORK_FILES = 20                 # saved work files one sample may start with
 MAX_WORK_BYTES = 8 * 1024 * 1024    # and the most they hold together
@@ -185,6 +209,11 @@ def tool_interface(T, b):
             "slots": slots, "statuses": sts, "anything_else_wire": anything, "gives": [str(g) for g in b.get("gives") or []],
             "samples": [dict({"name": x["name"], "note": x["note"], "files": x["files"]}, **({"starts_with_saved_work_files": [w["to"] for w in x["work"]]} if x["work"] else {})) for x in card_samples(b)]}
 
+def with_means(b, i):
+    """the interface with `status_means` added: for each status wire that has a `means`, its one plain line (when the tool gives that status, and whether anything was written). Added only when at least one wire has one, so the interface hash of a card without any stays as it was."""
+    m = {str(n.get("when")): str(n["means"]).strip() for n in b.get("next") or [] if isinstance(n, dict) and str(n.get("when") or "").strip() and str(n.get("means") or "").strip()}
+    return dict(i, status_means=m) if m else i
+
 def tool_hash_text(i):
     """the interface a tool's tests depend on. A sample counts by its name only: fixing a sample's content does not make the tests stale (the result is simply run again)."""
     d = dict(i); d["samples"] = [x["name"] for x in i["samples"]]
@@ -200,7 +229,7 @@ def tool_targets(T, saved, tool_names):
         seen.add(k); c = have.setdefault(t["card"], {}).setdefault(t.get("hash"), [0, 0]); c[0] += 1; c[1] += 1 if t.get("sample") else 0
     out = []
     for b in tool_cards(T, tool_names):
-        i = tool_interface(T, b); h = tool_hash_text(i); n, ns = have.get(b["id"], {}).get(h, [0, 0])
+        i = with_means(b, tool_interface(T, b)); h = tool_hash_text(i); n, ns = have.get(b["id"], {}).get(h, [0, 0])
         out.append(dict(i, interface_hash=h, tests_now=n, uses_sample=ns, needs_tests=n < TOOL_MIN or (bool(i["samples"]) and ns == 0)))
     return out
 
@@ -279,6 +308,7 @@ def samples_hash(jd, cid):
 def tool_impl_text(card, jd):
     """everything that makes a tool test's result what it is: the card as saved (slots, wires, samples recorded), the tool file and the sample files"""
     d = {k: v for k, v in card.items() if k not in ("x", "y", "editedBy")}
+    if ST.is_ready(card): return _jd({"card": d, "tools": ST.source_hash(), "samples": ""})   # a ready-made step: its code is steps.py, not the job's tools.py
     return _jd({"card": d, "tools": tools_hash(jd), "samples": samples_hash(jd, card["id"])})
 
 def tool_test_text(t): return _jd({k: t.get(k) for k in ("card", "sample", "slots", "expect")})
@@ -311,7 +341,7 @@ def resolve_slots(card, test, sample, S):
 def make_sandbox(jd, card, sample):
     """a throwaway folder: a copy of the job's tools.py, the sample's files under samples/ and an empty work/ -> (folder, problem or None)"""
     S = tempfile.mkdtemp(prefix="gaiatree_tooltest_"); problem = None
-    shutil.copyfile(os.path.join(jd, "tools.py"), os.path.join(S, "tools.py"))
+    if not ST.is_ready(card): shutil.copyfile(os.path.join(jd, "tools.py"), os.path.join(S, "tools.py"))   # a ready-made step needs no tools.py
     for d in ("work", "samples", "_run"): os.makedirs(os.path.join(S, d), exist_ok=True)
     for f in (sample or {}).get("files") or []:
         try: src, rel = SK.resolve(jd, card["id"], f)
@@ -453,34 +483,51 @@ def run_tool_test(jd, tree_path, card, test, timeout=None, stopped=None, owner=N
         # owner: the server's own process owner (spawn under a Job Object, a kill that ends the whole tree, a registry Stop can reach); without one the test still runs, unowned
         spawn = (owner or {}).get("spawn") or subprocess.Popen; kill = (owner or {}).get("kill") or (lambda q: q.kill())
         kw = dict(cwd=S, env=dict(os.environ, PYTHONIOENCODING="utf-8"), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=0x08000000 if os.name == "nt" else 0)
-        try: p = spawn(cmd, **kw)
-        except Exception as ex: return {"outcome": "fail", "answer": "(did not run)", "reason": "the test process could not be started under the program's control: %s" % _clip(ex, 200), "seconds": 0}
-        token = (owner or {}).get("track", lambda q: None)(p)
-        try:
-            outs, errs = [], []
-            ths = [threading.Thread(target=_drain, args=(p.stdout, outs, lambda: kill(p)), daemon=True), threading.Thread(target=_drain, args=(p.stderr, errs, lambda: kill(p)), daemon=True)]
-            for th in ths: th.start()
-            t0w = time.time(); res = None; lim = timeout or TOOL_SECONDS
-            while p.poll() is None:
-                if stopped and stopped(): kill(p); return {"outcome": "fail", "answer": "(stopped)", "reason": "the test was stopped", "seconds": 0, "stopped": True}
-                if time.time() - t0w > lim: kill(p); res = {"timeout": True}; break
-                time.sleep(0.05)
-            for th in ths: th.join(timeout=2)
-            err = b"".join(errs)
-        finally:
-            (owner or {}).get("untrack", lambda t: None)(token)
-        if res is None:
-            try:
-                with open(spec["out"], encoding="utf-8") as f: res = json.load(f)
-            except Exception:
-                last = (err or b"").decode("utf-8", "replace").strip().splitlines()
-                return {"outcome": "fail", "answer": "(no answer)", "reason": "the test process wrote no result: " + _clip(last[-1] if last else "exit code %s" % p.returncode, 300), "seconds": 0}
+        # A test whose process could not be started, or died before it gave a result (the runner always writes one once the tool has been called, even when the tool raised), never ran: it is tried once more,
+        # and if it still cannot run its outcome is "noran" (did not run), which is not a failed test and is never sent to the builder.
+        noran = None
+        for attempt in (1, 2):
+            noran = None; res = None
+            try: p = spawn(cmd, **kw)
+            except Exception as ex: noran = "the test process could not be started under the program's control: %s" % _clip(ex, 200)
+            else:
+                token = (owner or {}).get("track", lambda q: None)(p)
+                try:
+                    outs, errs = [], []
+                    ths = [threading.Thread(target=_drain, args=(p.stdout, outs, lambda: kill(p)), daemon=True), threading.Thread(target=_drain, args=(p.stderr, errs, lambda: kill(p)), daemon=True)]
+                    for th in ths: th.start()
+                    t0w = time.time(); lim = timeout or TOOL_SECONDS
+                    while p.poll() is None:
+                        if stopped and stopped(): kill(p); return {"outcome": "fail", "answer": "(stopped)", "reason": "the test was stopped", "seconds": 0, "stopped": True}
+                        if time.time() - t0w > lim: kill(p); res = {"timeout": True}; break
+                        time.sleep(0.05)
+                    for th in ths: th.join(timeout=2)
+                    err = b"".join(errs)
+                finally:
+                    (owner or {}).get("untrack", lambda t: None)(token)
+                if res is None:
+                    try:
+                        with open(spec["out"], encoding="utf-8") as f: res = json.load(f)
+                    except Exception:
+                        last = (err or b"").decode("utf-8", "replace").strip().splitlines(); what = _clip(last[-1] if last else "exit code %s" % p.returncode, 300)
+                        if os.path.exists(os.path.join(S, "_run", "called")): return {"outcome": "fail", "answer": "(no answer)", "reason": "the tool ended the test process before it gave an answer (it was stopped for writing far too much output, or it crashed the process): " + what, "seconds": 0}   # the tool had been called: that is the tool's own doing, so the builder can fix it
+                        noran = "the test process ended before it called the tool: " + what
+            if noran is None: break
+            if stopped and stopped(): return {"outcome": "fail", "answer": "(stopped)", "reason": "the test was stopped", "seconds": 0, "stopped": True}
+        if noran: return {"outcome": "noran", "answer": "(did not run)", "reason": noran + " (tried twice). This is a problem with the program or the computer, not with the card.", "seconds": 0}
         ok, why, shown = judge_tool(card, test, res, S, initial)
         out = {"outcome": "pass" if ok else "fail", "answer": shown, "reason": "" if why == "gap" else why, "seconds": round((datetime.now() - t0).total_seconds(), 2)}
         if ok and why == "gap": out["gap"] = "not exercised: needs a grant"   # the tool raised an uncaught block for the network or a program: what it does with the grant was never run
         return out
     finally:
         if S: shutil.rmtree(S, ignore_errors=True)
+
+def slot_escapes(info, ov):
+    """the names of the slots whose test value the harness would refuse (run_tool_test does the same check on the real sandbox): a path that climbs out with .., or an absolute path that is not inside the sandbox"""
+    if not isinstance(ov, dict) or not ov: return []
+    fake = os.path.join(tempfile.gettempdir(), "gaiatree_tooltest_check")   # a made-up sandbox: nothing is made on disk
+    vals = {k: str(v).replace("{samples}", os.path.join(fake, "samples")).replace("{work}", os.path.join(fake, "work")) for k, v in ov.items()}
+    return [k for k in R.slot_path_escapes(vals, fake, [s["name"] for s in info["slots"] if s.get("path")]) if k in ov]
 
 def validate_tool_test(info, t, tag, errs):
     """one tool test from the test writer -> {sample, slots, expect} cleaned, or None (the problems are added to errs)"""
@@ -493,6 +540,9 @@ def validate_tool_test(info, t, tag, errs):
     else:
         for k in ov:
             if k not in slots: errs.append("%s: the card has no slot called %s. Its slots are: %s." % (tag, k, ", ".join(slots) or "none"))
+    for k in slot_escapes(info, ov):   # the harness refuses these before the tool runs, so the test could never pass (see runner.slot_path_escapes)
+        v = ov[k]; dots = ".." in re.split(r"[\/]+", v.strip())
+        errs.append("%s: the slot %s holds %s, %s. The harness refuses such a value before the tool runs, so this test could never pass, and a test cannot prove that a tool refuses a path like that. Build every path in a test from {samples} and {work}, or leave the slot alone." % (tag, k, json.dumps(_clip(v, 80)), "a path with .. that climbs out of the sandbox" if dots else "a path that is not inside the sandbox"))
     if not isinstance(ex, dict) or not ex: errs.append("%s: expect must say what a right result looks like." % tag); return None
     if "status" not in ex and "status_any" not in ex: errs.append("%s: expect needs status or status_any." % tag)
     clean = {}
@@ -605,6 +655,40 @@ def dest_ids(T, card_id):
         if n: out.setdefault(wire_label(T, n).strip().lower(), []).append(n.get("to"))
     return out
 
+def field_key_problems(info, k, v, tag):
+    """the problems with one expect key of a card that fills fields (field_is, field_is_any, field_empty, field_includes, field_excludes)"""
+    fs = {f["name"]: f for f in info.get("fields") or []}; names = ", ".join(fs) or "none"; P = []
+    if k == "field_empty":
+        if not _strs(v): return ["%s: field_empty must be a list of field names." % tag]
+        items = [(n, None) for n in v]
+    else:
+        if not isinstance(v, dict) or not v: return ["%s: %s must map a field name to its expected %s." % (tag, k, "list of texts" if k == "field_is_any" else "text" if k == "field_is" else "words")]
+        items = list(v.items())
+    for n, x in items:
+        f = fs.get(n)
+        if f is None: P.append("%s: %s names %s, which is not a field of the card. Its fields are: %s." % (tag, k, json.dumps(n), names)); continue
+        if k == "field_empty":
+            if not f["optional"]: P.append("%s: the field %s is not optional, so it is never empty." % (tag, n))
+        elif k in ("field_includes", "field_excludes"):
+            if f["kind"] != "text": P.append("%s: %s fits only a text field, and %s is %s." % (tag, k, n, f["kind"]))
+            elif not _strs(x if isinstance(x, list) else [x]): P.append("%s: %s for %s must be a text or a list of text." % (tag, k, n))
+        else:
+            vals = x if k == "field_is_any" else [x]
+            if not (isinstance(vals, list) and vals and all(isinstance(y, str) and y.strip() for y in vals)): P.append("%s: %s for %s must be %s." % (tag, k, n, "a list of texts" if k == "field_is_any" else "a text")); continue
+            for y in vals:
+                y = y.strip()
+                if f["kind"] == "choice" and y not in f["choices"]: P.append("%s: %s is not one of the choices of %s (%s)." % (tag, json.dumps(y), n, ", ".join(f["choices"])))
+                elif f["kind"] == "yesno" and y not in ("yes", "no"): P.append("%s: %s must be yes or no for %s." % (tag, json.dumps(y), n))
+                elif f["kind"] == "number" and not R.NUMBER_TEXT.match(y): P.append("%s: %s is not a number, and %s is a number field." % (tag, json.dumps(y), n))
+                elif f["kind"] == "date" and not _real_date(y): P.append("%s: %s is not a real date written as YYYY-MM-DD, and %s is a date field." % (tag, json.dumps(y), n))
+    return P
+
+def _real_date(s):
+    try:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", s): return False
+        datetime.strptime(s, "%Y-%m-%d"); return True
+    except ValueError: return False
+
 def validate(infos, tests, unsure, T=None):
     """-> (clean tests, clean unsure, list of plain problems); nothing is saved when there is a problem"""
     errs, out = [], []
@@ -645,12 +729,15 @@ def validate(infos, tests, unsure, T=None):
                 if not _int(v) or v < 1: errs.append("%s: picks_line must be a whole number of 1 or more." % tag)
             elif k == "max_words":
                 if not _int(v) or v < 1: errs.append("%s: max_words must be a whole number of 1 or more." % tag)
+            elif k == "max_lines":
+                if not _int(v) or v < 1: errs.append("%s: max_lines must be a whole number of 1 or more." % tag)
+            elif k in KEYS[FILLS]: errs.extend(field_key_problems(info, k, v, tag))
             elif k == "one_line":
                 if not isinstance(v, bool): errs.append("%s: one_line must be true or false." % tag)
             elif k == "not_same_as":
                 if v not in slots: errs.append("%s: not_same_as must name a slot of the card (%s)." % (tag, ", ".join(slots) or "none"))
             elif not _strs(v): errs.append("%s: %s must be a list of text." % (tag, k))
-        clean_ex = {k: (int(v) if k in ("picks_line", "max_words") and _int(v) else v.strip() if k == "goes_to" and isinstance(v, str) else v) for k, v in ex.items() if k in KEYS[kind]}
+        clean_ex = {k: (int(v) if k in ("picks_line", "max_words", "max_lines") and _int(v) else v.strip() if k == "goes_to" and isinstance(v, str) else v) for k, v in ex.items() if k in KEYS[kind]}
         if "goes_to" in clean_ex and T is not None:   # the test is judged by where the wire leads (its id), not by the name it is shown under
             ids = dest_ids(T, info["id"]).get(str(clean_ex["goes_to"]).lower(), [])
             if ids: clean_ex["goes_to_id"] = ids[0]
@@ -733,6 +820,36 @@ def resolve_dispute(td, tid, action):
     else: return None, "The action is accept or reject."
     write_json(os.path.join(td, "disputes.json"), d); return x, None
 
+def awaiting_writer(td):
+    """the open disputes the test writer has not answered yet, for tests that still exist: [(test, dispute)]"""
+    dp = disputes(td); return [(t, dp[t["id"]]) for t in load(td)["tests"] if (dp.get(t["id"]) or {}).get("status") == "open" and not dp[t["id"]].get("writer_says")]
+
+def writer_answer(td, tid, action, why, infos=None, replacement=None, T=None):
+    """the test writer's answer to a disputed test: withdraw (it agrees the test was wrong: the test leaves the tests and is kept in the records as withdrawn with both reasons; a corrected test for the same case may come with it)
+    or keep (the test stays disputed and waits for the user, with the writer's line beside the builder's) -> (record, None) or (None, plain problem). Only the test writer's own route calls this; the builder cannot."""
+    why = str(why or "").strip()
+    if action not in ("withdraw", "keep"): return None, "The action is withdraw or keep."
+    if not why: return None, "Say in one line why."
+    d = disputes(td); x = d.get(tid); s = load(td); t = next((t for t in s["tests"] if t["id"] == tid), None)
+    if not x or x.get("status") != "open" or not t: return None, "That test has no open dispute."
+    now = datetime.now().isoformat(timespec="seconds")
+    if action == "keep":
+        x["writer_says"] = "keep"; x["writer_why"] = why; x["writer_at"] = now; write_json(os.path.join(td, "disputes.json"), d); return x, None
+    new = None
+    if replacement is not None:
+        if not isinstance(replacement, dict): return None, "The corrected test must be an object, like a test in save_tests."
+        info = (infos or {}).get(t["card"])
+        if not info: return None, "The card of this test is gone, so a corrected test cannot be saved."
+        clean, _, errs = validate({t["card"]: info}, [dict(replacement, card=t["card"])], [{"card": t["card"], "reason": "(a corrected test for a withdrawn one)"}], T)   # the note only lifts the minimum: one test is saved here, the card's other tests stay
+        if errs: return None, "Nothing was changed. The corrected test has problems:\n- " + "\n- ".join(errs)
+        new = clean[0]; ids = {u["id"] for u in s["tests"]}; ids.discard(tid); base = slug(new["card"], 24) + "-" + slug(new["name"]); nid = base; k = 1
+        while nid in ids or nid + "~withdrawn" in d or nid == tid: k += 1; nid = "%s-%d" % (base, k)
+        new.update(id=nid, hash=info["interface_hash"], saved=now)
+    x = dict(x, status="withdrawn", writer_says="withdraw", writer_why=why, writer_at=now, test={"card": t["card"], "name": t["name"], "expected": expected_text(t["expect"]), "why": t.get("why")}, replaced_by=(new or {}).get("id"))
+    d.pop(tid, None); d[tid + "~withdrawn"] = x
+    s["tests"] = [u for u in s["tests"] if u["id"] != tid] + ([new] if new else []); store(td, s); write_json(os.path.join(td, "disputes.json"), d)
+    return x, None
+
 # ---------- judging an answer
 def expected_text(ex):
     p = []
@@ -751,7 +868,37 @@ def expected_text(ex):
     for k, w in (("includes_any", "includes any of"), ("includes_all", "includes all of"), ("excludes", "leaves out")):
         if ex.get(k): p.append(w + ": " + ", ".join(ex[k]))
     if "not_same_as" in ex: p.append("differs from " + str(ex["not_same_as"]))
+    if "max_lines" in ex: p.append("at most %s lines" % ex["max_lines"])
+    for n, x in (ex.get("field_is") or {}).items(): p.append("%s is %s" % (n, json.dumps(x, ensure_ascii=False)))
+    for n, x in (ex.get("field_is_any") or {}).items(): p.append("%s is one of %s" % (n, ", ".join(json.dumps(y, ensure_ascii=False) for y in x)))
+    if ex.get("field_empty"): p.append("empty: " + ", ".join(ex["field_empty"]))
+    for k, w in (("field_includes", "%s includes"), ("field_excludes", "%s leaves out")):
+        for n, x in (ex.get(k) or {}).items(): p.append(w % n + ": " + ", ".join([x] if isinstance(x, str) else x))
     return "; ".join(p)
+
+def judge_fields(card, ex, ans):
+    """a card that fills fields: the answer is read the way the engine reads it, then each field is compared with what the test expects -> (passed, reason)"""
+    ok, got, why_ = R.fill_fields(card, ans)
+    if not ok: return False, "the answer could not be read as the card's fields: " + why_
+    kinds = {f["name"]: f["kind"] for f in A.fields_of(card)}; why = []
+    def same(n, a, b):
+        if kinds.get(n) == "number":
+            try: return float(a) == float(b)
+            except ValueError: return False
+        return a == b.strip()
+    for n, x in (ex.get("field_is") or {}).items():
+        if not same(n, got.get(n, ""), x): why.append("%s was %s, not %s" % (n, json.dumps(got.get(n, ""), ensure_ascii=False), json.dumps(x, ensure_ascii=False)))
+    for n, xs in (ex.get("field_is_any") or {}).items():
+        if not any(same(n, got.get(n, ""), x) for x in xs): why.append("%s was %s, not one of %s" % (n, json.dumps(got.get(n, ""), ensure_ascii=False), ", ".join(json.dumps(x, ensure_ascii=False) for x in xs)))
+    for n in ex.get("field_empty") or []:
+        if got.get(n, ""): why.append("%s was %s, not empty" % (n, json.dumps(got[n], ensure_ascii=False)))
+    for n, xs in (ex.get("field_includes") or {}).items():
+        miss = [s for s in ([xs] if isinstance(xs, str) else xs) if s.lower() not in got.get(n, "").lower()]
+        if miss: why.append("%s is missing: %s" % (n, ", ".join(miss)))
+    for n, xs in (ex.get("field_excludes") or {}).items():
+        bad = [s for s in ([xs] if isinstance(xs, str) else xs) if s.lower() in got.get(n, "").lower()]
+        if bad: why.append("%s contains: %s" % (n, ", ".join(bad)))
+    return not why, "; ".join(why)
 
 def judge(T, card, info, test, ans, form_ok, vals):
     """-> (passed, reason). ans is the model's last answer; form_ok is the engine's own form check, after its asking again."""
@@ -764,8 +911,10 @@ def judge(T, card, info, test, ans, form_ok, vals):
         return ok, "" if ok else "it went to %s, not %s" % (got, ex["goes_to"])
     if info["kind"] == LINE:
         ok = int(ans) == int(ex["picks_line"]); return ok, "" if ok else "it picked line %s, not line %s" % (ans, ex["picks_line"])
+    if info["kind"] == FILLS: return judge_fields(card, ex, ans)
     why = []; low = ans.lower()
     if "max_words" in ex and len(ans.split()) > ex["max_words"]: why.append("it has %d words and the most is %s" % (len(ans.split()), ex["max_words"]))
+    if "max_lines" in ex and len(ans.strip().split("\n")) > ex["max_lines"]: why.append("it has %d lines and the most is %s" % (len(ans.strip().split("\n")), ex["max_lines"]))
     if ex.get("one_line") and ("\n" in ans.strip() or not ans.strip()): why.append("it is not one line")
     if ex.get("includes_any") and not any(s.lower() in low for s in ex["includes_any"]): why.append("it has none of: " + ", ".join(ex["includes_any"]))
     if ex.get("includes_all"):
@@ -778,12 +927,17 @@ def judge(T, card, info, test, ans, form_ok, vals):
     return not why, "; ".join(why)
 
 # ---------- results and the combined view
+def result_order(name):
+    """sort key of a results file name: its time, then its number (a second round saved in the same second is <time>-2.json, and -10 comes after -9). Plain name order put <time>-2.json BEFORE <time>.json, so a quick second round showed the first round's results (and a pruning could remove the newest)."""
+    m = re.match(r"^(\d{8}-\d{6})(?:-(\d+))?\.json$", name)
+    return (m.group(1), int(m.group(2) or 1)) if m else (name, 0)
+
 def save_result(td, results, totals):
     t = datetime.now().strftime("%Y%m%d-%H%M%S"); p = os.path.join(td, "results", t + ".json"); n = 1
     while os.path.exists(p): n += 1; p = os.path.join(td, "results", "%s-%d.json" % (t, n))
     write_json(p, {"t": datetime.now().isoformat(timespec="seconds"), "totals": totals, "results": results})
     try:
-        names = sorted(x for x in os.listdir(os.path.join(td, "results")) if x.endswith(".json"))
+        names = sorted((x for x in os.listdir(os.path.join(td, "results")) if x.endswith(".json")), key=result_order)
         for x in names[:-KEEP_RESULTS]: os.remove(os.path.join(td, "results", x))
     except Exception: pass
     return os.path.basename(p)
@@ -791,7 +945,7 @@ def save_result(td, results, totals):
 def latest_by_id(td):
     """each test's newest result row (a run of only some cards does not hide the older results of the others), and the newest run's time"""
     out, first = {}, None
-    try: names = sorted((x for x in os.listdir(os.path.join(td, "results")) if x.endswith(".json")), reverse=True)[:12]
+    try: names = sorted((x for x in os.listdir(os.path.join(td, "results")) if x.endswith(".json")), key=result_order, reverse=True)[:12]
     except Exception: names = []
     for x in names:
         d = read_json(os.path.join(td, "results", x), {}) or {}
@@ -803,9 +957,9 @@ def latest_by_id(td):
 def view(td, T, cfg=None, jd=None, tool_names=None):
     """every test with its newest result. jd (the job folder) and tool_names (the functions in tools.py) switch on the tool steps: their saved tests and one smoke test per tool made by the program."""
     saved = load(td); llm = {i["id"]: i for i in targets(T, saved)}; tool = {i["id"]: i for i in (tool_targets(T, saved, tool_names) if jd else [])}
-    infos = dict(llm, **tool); res, last = latest_by_id(td); dp = disputes(td); rows = []
+    infos = dict(llm, **tool, **(ready_infos(T) if jd else {})); res, last = latest_by_id(td); dp = disputes(td); rows = []
     mt = model_text(cfg if cfg is not None else R.load_settings()); impls = {}
-    tests = list(saved["tests"]) + ([smoke_test(b) for b in tool_cards(T, tool_names)] if jd else [])
+    tests = list(saved["tests"]) + ([smoke_test(b) for b in tool_cards(T, tool_names) + ready_cards(T)] if jd else [])
     for t in tests:
         is_tool = t.get("kind") == "tool"; smoke = bool(t.get("smoke"))
         info = infos.get(t["card"]); stale = info is None or (not smoke and info["interface_hash"] != t.get("hash")); r = res.get(t["id"]) or {}; d = dp.get(t["id"]); stale_why = None
@@ -818,21 +972,27 @@ def view(td, T, cfg=None, jd=None, tool_names=None):
         if is_tool: old = bool(r) and not stale and (card is None or r.get("fp") != tool_fingerprint(card, t, jd, impl=impls[t["card"]]))
         else: old = bool(r) and not stale and (card is None or r.get("fp") != fingerprint(T, card, t, impl=impls[t["card"]], model=mt))
         outcome = r.get("outcome") if r and not stale and not old else None
+        noran = r.get("reason") if outcome == "noran" else None   # the test could not be run (a problem with the program or the computer): it reads as not run yet, never as a failure
+        if noran is not None: outcome = None
         status = "stale" if stale else "disputed" if (d and d.get("status") == "open") else (outcome or "not run")
         rows.append({"id": t["id"], "card": t["card"], "card_name": info["name"] if info else t["card"], "name": t["name"], "why": t.get("why"), "request": t.get("request"), "values": (t.get("slots") if is_tool else t.get("values")),
                      "kind": "tool" if is_tool else "model", "sample": t.get("sample"), "made_by": "program" if smoke else "test writer",
                      "sample_note": next((x["note"] for x in card_samples(card or {}) if x["name"] == t.get("sample")), "") if (is_tool and t.get("sample")) else "",
                      "expect": t["expect"], "expected": expected_text(t["expect"]), "status": status, "outcome": outcome, "answer": r.get("answer") if outcome else None, "reason": r.get("reason") if outcome else None,
-                     "in": r.get("in"), "out": r.get("out"), "seconds": r.get("seconds"), "at": r.get("at"), "dispute": d, "result_outdated": old, "gap": r.get("gap") if outcome else None, "stale_why": stale_why})
+                     "did_not_run": noran, "in": r.get("in"), "out": r.get("out"), "seconds": r.get("seconds"), "at": r.get("at"), "dispute": d, "result_outdated": old, "gap": r.get("gap") if outcome else None, "stale_why": stale_why})
     tot = {"tests": len(rows)}
     for s in ("pass", "fail", "error", "stale", "disputed", "not run"): tot[s.replace(" ", "_")] = sum(1 for r in rows if r["status"] == s)
     names = {i["id"]: i["name"] for i in infos.values()}
     notes = [dict(u, id=note_id(u), card_name=(names.get(u.get("card")) or (A.block_by(T, u.get("card") or "") or {}).get("label") or ("a card that is gone" if u.get("card") else "")), settled=bool(u.get("settled")))
              for u in saved["unsure"] if isinstance(u, dict)]
-    return {"tests": rows, "unsure": notes, "totals": tot, "last_run": last, "needs_tests": [i["id"] for i in infos.values() if i["needs_tests"]],
+    out = {"tests": rows, "unsure": notes, "totals": tot, "last_run": last, "needs_tests": [i["id"] for i in infos.values() if i["needs_tests"]],
             "cards": [{"id": i["id"], "name": i["name"], "min_tests": i["min_tests"]} for i in llm.values()],
             "tool_cards": [{"id": i["id"], "name": i["name"], "samples": len(i["samples"]), "uses_sample": i["uses_sample"]} for i in tool.values()],
             "tests_now": {i["id"]: i["tests_now"] for i in infos.values()}}
+    out["withdrawn"] = [{"id": k, "name": (x.get("test") or {}).get("name"), "card_name": names.get((x.get("test") or {}).get("card")) or (x.get("test") or {}).get("card"), "expected": (x.get("test") or {}).get("expected"), "builder_why": x.get("why"), "writer_why": x.get("writer_why"), "at": x.get("writer_at"), "replaced_by": x.get("replaced_by")}
+                        for k, x in dp.items() if isinstance(x, dict) and x.get("status") == "withdrawn"]   # tests the test writer took back after the builder disputed them: kept so the user can see what was removed and why
+    if jd and ready_cards(T): out["ready_cards"] = [{"id": b["id"], "name": b["label"], "step": tool_name_of(b), "covered": READY_COVER} for b in ready_cards(T)]
+    return out
 
 def plural(n, one, many): return "%d %s" % (n, one if n == 1 else many)
 
@@ -842,7 +1002,7 @@ def unwritten(T, tool_names):
     for b in T["blocks"]:
         k = R.card_kind(b)
         if k in ("pick", "write") and not A.is_written(b): out.append(b.get("label") or b["id"])
-        elif k == "tool" and not (tool_name_of(b) and tool_name_of(b) in (tool_names or ())): out.append(b.get("label") or b["id"])
+        elif k == "tool" and not (tool_name_of(b) and (tool_name_of(b) in (tool_names or ()) or ST.known(tool_name_of(b)))): out.append(b.get("label") or b["id"])
     return out
 
 def validity(td, T, cfg=None, jd=None, tool_names=None, problems=None):
@@ -852,7 +1012,8 @@ def validity(td, T, cfg=None, jd=None, tool_names=None, problems=None):
     -> {state: validated | validated_gaps | not_validated | stale | nothing_to_test, label, reasons, counts, gaps}"""
     v = view(td, T, cfg, jd, tool_names); cards = v["cards"]; tcards = v["tool_cards"]
     unw = unwritten(T, tool_names) if jd else []
-    if not cards and not tcards and not unw: return {"state": "nothing_to_test", "label": "Nothing to validate yet: no card for the local model is written and no tool step is written.", "reasons": [], "counts": {"cards": 0, "tests": 0}, "gaps": []}
+    ready = ready_cards(T) if jd else []
+    if not cards and not tcards and not unw and not ready: return {"state": "nothing_to_test", "label": "Nothing to validate yet: no card for the local model is written and no tool step is written.", "reasons": [], "counts": {"cards": 0, "tests": 0}, "gaps": []}
     names = {c["id"]: c["name"] for c in cards}; now = v["tests_now"]
     need = {c["id"]: c.get("min_tests", MIN_TESTS) for c in cards}
     none = [names[c] + (" (its input cannot change, so one test is enough)" if need[c] == 1 else "") for c in names if now.get(c, 0) == 0]; few = [names[c] for c in names if 0 < now.get(c, 0) < need[c]]
@@ -876,12 +1037,16 @@ def validity(td, T, cfg=None, jd=None, tool_names=None, problems=None):
     if t_nosample: hard.append(("tool_no_sample_test", "%s %s samples but no test uses one" % (plural(len(t_nosample), "tool step", "tool steps"), "has" if len(t_nosample) == 1 else "have"), t_nosample))
     if fails: hard.append(("failing", "%s fail" % plural(len(fails), "test", "tests"), [r["name"] for r in fails]))
     if disp: hard.append(("disputed", "%s disputed and waiting for you" % plural(len(disp), "test is", "tests are"), [r["name"] for r in disp]))
-    if notrun and not outdated: hard.append(("not_run", "%s not run yet" % plural(len(notrun), "test", "tests"), [r["name"] for r in notrun]))
+    if notrun and not outdated:
+        cant = [r for r in notrun if r.get("did_not_run")]
+        hard.append(("not_run", "%s not run yet%s" % (plural(len(notrun), "test", "tests"), (" (%d could not be run: a problem with the program or the computer, not with the cards)" % len(cant)) if cant else ""), [r["name"] for r in notrun]))
     if outdated: soft.append(("outdated", "cards, tools or settings changed since the last run (%s need a new run)" % plural(len(outdated), "test", "tests"), [r["name"] for r in outdated]))
     if v["totals"]["stale"]: soft.append(("stale_tests", "%s were written for an older wording of a card" % plural(v["totals"]["stale"], "test", "tests"), []))
     counts = {"cards": len(cards), "tool_steps": len(tcards), "tests": len(cur), "pass": sum(1 for r in cur if r["status"] == "pass")}
+    if ready: counts["ready_steps"] = len(ready)
     reasons = [{"key": k, "text": t, "items": it[:20]} for k, t, it in hard + soft]
     where = plural(len(cards), "card", "cards") + (" and " + plural(len(tcards), "tool step", "tool steps") if tcards else "") if cards else plural(len(tcards), "tool step", "tool steps")
+    if ready: where = ((where + " and ") if (cards or tcards) else "") + plural(len(ready), "ready-made step", "ready-made steps") + " (tested with the program)"
     if not hard and not soft:
         if gaps or ungranted or un_settled:
             rs = []

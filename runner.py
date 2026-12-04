@@ -16,6 +16,8 @@
 # Every tool step is written to <run folder>\ledger.jsonl (started, then done). A card with "once": "run" (or "job", which uses
 # <job folder>\ledger.jsonl and outlives runs) is never run twice for the same input: its recorded result is reused.
 # Built tools run behind a guard (see install_guard): files only in the work folder, no programs, no network, unless job.json grants it.
+# A tool step whose tool name starts with @ is a ready-made step (steps.py): its settings are the card's "set" field, its saved state is S["steps"][card id].
+# It runs under the same guard, ledger and once rules as a tool from tools.py.
 import json, sys, os, time, re, hashlib, types, threading, socket, argparse, urllib.parse, traceback
 from datetime import datetime
 if __name__ == "__main__": sys.dont_write_bytecode = True   # run as the program: leave no .pyc beside the code
@@ -23,6 +25,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import assemble as A
 import llm as LLM
+import steps as ST
 
 DEFAULTS = {"model": "qwen3.5:9b-q4_K_M", "host": "http://127.0.0.1:11434", "window": 4096, "max_steps": 200}
 
@@ -347,6 +350,82 @@ def control_free(s):
     """True when s has no control characters (C0, DEL, C1). A newline is a control character too: callers that allow several lines split first."""
     return all(ord(c) >= 32 and not 0x7f <= ord(c) <= 0x9f for c in s)
 
+# ---------- the answer of a card that fills several fields, and of a write card with more than one line
+class _Num(str):
+    """a number as the model wrote it"""
+
+def _no_constant(x): raise ValueError("not a number: " + x)
+
+def read_object(text):
+    """the JSON object in a model's answer (a code fence, or words around the object, are tolerated) -> a dict, or None. Numbers come back as _Num, kept as written."""
+    t = (text or "").strip(); cands = [t]
+    m = re.search(r"```(?:json)?\s*(.*?)```", t, re.S | re.I)
+    if m: cands.append(m.group(1).strip())
+    if "{" in t and "}" in t: cands.append(t[t.index("{"): t.rindex("}") + 1])
+    for c in cands:
+        try: v = json.loads(c, parse_float=_Num, parse_int=_Num, parse_constant=_no_constant)
+        except ValueError: continue
+        if isinstance(v, dict): return v
+    return None
+
+NUMBER_TEXT = re.compile(r"^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$")
+
+def fill_fields(card, text):
+    """checks the answer of a card that fills fields -> (ok, values, problem). values: {field name: text} for every field in the card's order (an empty optional field is empty text; keys the card does not name are dropped).
+    problem: in plain words, everything that is wrong, to tell the model."""
+    obj = read_object(text)
+    if obj is None: return False, None, "it is not a JSON object that has the fields"
+    out, bad = {}, []
+    for f in A.fields_of(card):
+        nm, k = f["name"], f["kind"]; v = obj.get(nm)
+        if isinstance(v, str) and not isinstance(v, _Num): v = v.replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"').strip()
+        if v is None or v == "":
+            if f["optional"]: out[nm] = ""
+            else: bad.append("the field %s is %s" % (nm, "missing" if nm not in obj else "empty"))
+            continue
+        if k == "number":
+            s = str(v) if isinstance(v, _Num) else (v.strip() if isinstance(v, str) else None)
+            if s is not None and NUMBER_TEXT.match(s): out[nm] = s
+            else: bad.append("%s is not a number" % nm)
+        elif k == "date":
+            s = v if isinstance(v, str) and not isinstance(v, _Num) else ""
+            try:
+                if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", s): raise ValueError(s)
+                datetime.strptime(s, "%Y-%m-%d"); out[nm] = s
+            except ValueError: bad.append("%s is not a real date written as YYYY-MM-DD" % nm)
+        elif k == "choice":
+            if isinstance(v, str) and not isinstance(v, _Num) and v in f["choices"]: out[nm] = v
+            else: bad.append("%s is not one of: %s" % (nm, ", ".join(f["choices"])))
+        elif k == "yesno":
+            s = ("yes" if v else "no") if isinstance(v, bool) else (v.lower() if isinstance(v, str) else None)
+            if s in ("yes", "no"): out[nm] = s
+            else: bad.append("%s is not yes or no" % nm)
+        else:
+            if not isinstance(v, str) or isinstance(v, _Num): bad.append("%s is not text" % nm)
+            elif "\n" in v: bad.append("%s is more than one line" % nm)
+            elif not control_free(v): bad.append("%s has a control character (such as a tab); only plain text on one line is allowed" % nm)
+            elif len(v.split()) > f["maxWords"]: bad.append("%s has %d words and the most allowed is %d" % (nm, len(v.split()), f["maxWords"]))
+            elif any(ord(c) >= 0x2000 for c in v): bad.append("%s has an emoji or another symbol; only plain letters, numbers and punctuation are allowed" % nm)
+            else: out[nm] = v
+    return (not bad), (None if bad else out), "; ".join(bad)
+
+def fills_line(got):
+    """the filled fields on one line for the run log: name=value, an empty one shown as (empty)"""
+    return "; ".join("%s=%s" % (k, v if v != "" else "(empty)") for k, v in (got or {}).items())
+
+def lines_problem(card, ans):
+    """a write card that may have several lines (lines above 1): what is wrong with the answer in plain words, or None"""
+    n = A.lines_of(card); most = int(card.get("maxWords") or 12)
+    if not ans: return "it is empty"
+    rows = ans.split("\n")
+    if len(rows) > n: return "it has %d lines and the most allowed is %d" % (len(rows), n)
+    for i, r in enumerate(rows, 1):
+        if not r.strip(): return "line %d is empty" % i
+        if not control_free(r): return "line %d has a control character (such as a tab or carriage return); only plain text is allowed" % i
+    if len(ans.split()) > most: return "it has %d words and the most allowed is %d" % (len(ans.split()), most)
+    if any(ord(c) >= 0x2000 for c in ans): return "it has an emoji or another symbol; only plain letters, numbers and punctuation are allowed"
+    return None
+
 def skip_listed(S, card_id, slot):
     """was this optional field left empty earlier in the run? An entry is [card id, slot name]; an older state's text "id|slot" counts only when it matches this card and slot exactly"""
     for e in (S or {}).get("skipped") or []:
@@ -357,6 +436,10 @@ def skip_listed(S, card_id, slot):
 def skip_honored(S, card, slot):
     """a skip counts only for a slot that is optional on this card"""
     return slot.get("optional") is True and skip_listed(S, card["id"], slot["name"])
+
+def step_ctx(job_dir, run_dir, card_id, state):
+    """what a ready-made step (steps.py) is given besides its slots and settings"""
+    return {"job_dir": job_dir, "run_dir": run_dir, "card": card_id, "state": state, "io": engine_io, "lock": ledger_lock, "append": append_line}
 
 def main():
     ap = argparse.ArgumentParser()
@@ -400,19 +483,27 @@ def main():
         system = A.system_text(T, card)
         user = A.user_text(T, card, value=req if A.input_for(T, card) else None, values=values)
         with engine_io():   # the engine's own call to the model server: the only place the guard lets the model address through; no tool code runs inside it
-            r = LLM.chat(cfg, [{"role": "system", "content": system}, {"role": "user", "content": user}] + (extra or []), A.answer_room(card))
+            r = LLM.chat(cfg, [{"role": "system", "content": system}, {"role": "user", "content": user}] + (extra or []), A.answer_room(card), **({"schema": A.fields_schema(card)} if A.fields_of(card) else {}))
         d = {"prompt_eval_count": r["in"], "eval_count": r["out"]}; secs = r["seconds"]
         raw = (r["text"] or "").strip()
-        ans = raw.replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
+        ans = raw if A.fields_of(card) else raw.replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')   # a fills answer is JSON: its quotes stay as they are, each field's text is cleaned when it is read
         llm = {"in": d.get("prompt_eval_count"), "out": d.get("eval_count"), "seconds": secs, "window": int(cfg["window"]), "model": cfg["model"],
                "sent_system": system, "sent_user": user, "answer_raw": raw, "form_ok": None, "estimate": A.estimate(T, card)}
         if cuts: llm["cut"] = cuts
+        if A.fields_of(card):
+            llm["form_forced"] = r.get("forced") is True
+            if r.get("forced") is False:
+                llm["form_note"] = "the model server refused the forced form; the card was asked without it and the fields were read from the text"
+                print("%-22s %-10s %s" % (card["label"][:22], "form", "not forced: " + llm["form_note"]), flush=True)
+                if S is not None: S["log"].append("%-22s %-10s %s" % (card["label"][:22], "form", "not forced: " + llm["form_note"]))
         return ans, llm, values
 
     def check_form(card, ans, values):
         """returns ok, and the value to hand on (write / data pick) or the index of the chosen wire (letter pick)"""
         nxt = [x for x in card.get("next") or [] if x]
         if card.get("type") == "write":
+            if A.fields_of(card): ok, got, _w = fill_fields(card, ans); return ok, got
+            if A.lines_of(card) > 1: return lines_problem(card, ans) is None, ans
             ok = bool(ans) and control_free(ans) and len(ans.split()) <= int(card.get("maxWords") or 12) and all(ord(c) < 0x2000 for c in ans)
             return ok, ans
         if card.get("pick") == "data":
@@ -426,6 +517,8 @@ def main():
         """in plain words, what is wrong with the form of an answer (used to ask the model again)"""
         nxt = [x for x in card.get("next") or [] if x]
         if card.get("type") == "write":
+            if A.fields_of(card): return fill_fields(card, ans)[2] or "it is not in the form the card asks for"
+            if A.lines_of(card) > 1: return lines_problem(card, ans) or "it is not in the form the card asks for"
             most = int(card.get("maxWords") or 12)
             if not ans: return "it is empty"
             if "\n" in ans: return "it is more than one line"
@@ -468,9 +561,9 @@ def main():
             cur["card"] = card
             def one(s): return values[s["name"]] if values.get(s["name"]) not in (None, "") else (s.get("value", "") if s.get("who") == "fixed" else "")
             try:
-                ans, llm, ok, _, _s = ask_until_ok(card, {s["name"]: one(s) for s in A.sent_slots(card)}, tag="single card test")
-                event(card, "write" if card.get("type") == "write" else "pick", ans, note_="single card test", llm=llm)
-                print("ANSWER: " + ans + " | %s in, %s out, %.2f s" % (llm["in"], llm["out"], llm["seconds"]))
+                ans, llm, ok, got1, _s = ask_until_ok(card, {s["name"]: one(s) for s in A.sent_slots(card)}, tag="single card test")
+                event(card, "write" if card.get("type") == "write" else "pick", ans, note_="single card test", llm=llm, extra={"fields": got1} if (ok and A.fields_of(card)) else None)
+                print("ANSWER: " + (fills_line(got1) if (ok and A.fields_of(card)) else ans) + " | %s in, %s out, %.2f s" % (llm["in"], llm["out"], llm["seconds"]))
                 return 0
             except Exception as ex:
                 event(card, "stop", "stop and ask you", note_="error: %s: %s" % (type(ex).__name__, ex)); print("ERROR: %s" % ex); return 1
@@ -589,10 +682,10 @@ def main():
         S["values"].update(vals_in)
 
         # ---- the guard goes on before the job's tools are imported
-        if tools_src is not None:
+        if tools_src is not None or any(ST.is_ready(b) for b in T.get("blocks") or []):
             line = install_guard(job_dir, run_dir, cfg, allow, extra_work=work_folders(T, job_dir))
             print(line, flush=True); S["log"].append(line)
-            tools = load_tools(real_tools, tools_src)
+            tools = load_tools(real_tools, tools_src) if tools_src is not None else None
             if resuming and "tool_state" in S and hasattr(tools, "STATE"): tools.STATE.update(S["tool_state"])
         while True:
             if S["at"] in ("@end", "@ask"):
@@ -626,10 +719,14 @@ def main():
             if kind == "tool":
                 name = (card.get("tool") or {}).get("name")
                 fn = getattr(tools, name, None) if (tools is not None and name) else None
+                if ST.known(name):   # a ready-made step: its settings are checked before anything starts, and it never takes a function from tools.py
+                    bad = ST.run_problems(card)
+                    if bad: stop_here(card, "the ready-made step %s cannot run: %s" % (name, "; ".join(bad))); continue
+                    fn = lambda sl, card=card, name=name: ST.run(name, sl, card.get("set"), step_ctx(job_dir, run_dir, card["id"], S.setdefault("steps", {}).setdefault(card["id"], {})))
                 if fn is None:
                     stop_here(card, "this card is not written yet (no tool function%s)" % (" named " + name if name else "")); continue
                 vin = slot_values(card)
-                key = hashlib.sha256(json.dumps([card["id"], name, vin], sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:20]
+                key = hashlib.sha256(json.dumps([card["id"], name, vin] + ([card.get("set")] if ST.known(name) else []), sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:20]
                 once = card.get("once")
                 if once not in (None, False, "", "run", "job"):
                     stop_here(card, 'the card\'s "once" must be "run" or "job", not %r' % (once,)); continue
@@ -731,9 +828,9 @@ def main():
             ans, llm, ok, got, values = ask_until_ok(card, values)
             cost = "%s tokens in, %s out, %.2f s" % (llm["in"], llm["out"], llm["seconds"])
             if kind == "write":
-                if ok: S["given"][card["id"]] = {(card.get("gives") or ["Text"])[0]: got}
+                if ok: S["given"][card["id"]] = dict(got) if A.fields_of(card) else {(card.get("gives") or ["Text"])[0]: got}
                 nl = A.next_label(T, nxt[0]) if ok else None
-                say(card, "LLM writes", ("ok form" if ok else "WRONG FORM") + " | " + cost + " | " + ans.replace("\n", " "))
+                say(card, "LLM fills" if A.fields_of(card) else "LLM writes", ("ok form" if ok else "WRONG FORM") + " | " + cost + " | " + (fills_line(got) if (ok and A.fields_of(card)) else ans.replace("\n", " ")))
                 S["at"] = go(card, 0) if ok else "@ask"
             elif card.get("pick") == "data":
                 if ok: S["given"][card["id"]] = {(card.get("gives") or ["Choice"])[0]: got}
@@ -747,7 +844,7 @@ def main():
                 say(card, "LLM picks", ("answer " + ans + " = " + A.next_label(T, nxt[A.L.index(ans)]) if ok else "WRONG FORM " + repr(ans[:30])) + n_ + " | " + cost)
                 S["at"] = go(card, i) if ok else "@ask"
             if not ok: S["why"] = "the model's answer was still in the wrong form after %d tries: %s" % (max(1, int(cfg.get("tries", 3))), form_problem(card, ans, values))
-            event(card, "write" if kind == "write" else "pick", ans, nxt=nl, note_=None if ok else "wrong form", llm=llm)
+            event(card, "write" if kind == "write" else "pick", ans, nxt=nl, note_=None if ok else "wrong form", llm=llm, extra={"fields": got} if (ok and kind == "write" and A.fields_of(card)) else None)
             if ok: wire_say(card, nxt[i if (kind == "pick" and card.get("pick") != "data") else 0], S["given"].get(card["id"]))
             save()
 
@@ -775,15 +872,17 @@ def tool_test(a, cfg):
     t0 = time.time(); tp = os.path.join(S, "tools.py")
     try:
         T = json.load(open(a.tree, encoding="utf-8")); card = A.block_by(T, spec["card"]); name = ((card or {}).get("tool") or {}).get("name")
-        src = open(tp, encoding="utf-8").read()
+        src = open(tp, encoding="utf-8").read() if not ST.known(name) else None   # a ready-made step needs no tools.py
         esc = slot_path_escapes(spec.get("slots"), S, spec.get("paths"))
         if esc: raise ValueError("the slot%s %s hold%s a path outside the sandbox, so the tool was not run" % ("" if len(esc) == 1 else "s", ", ".join(esc), "s" if len(esc) == 1 else ""))
         install_guard(S, os.path.join(S, "_run"), cfg, {}, extra_work=work_folders(T, S))
-        mod = load_tools(tp, src); fn = getattr(mod, name, None) if name else None
+        mod = load_tools(tp, src) if src is not None else None; fn = getattr(mod, name, None) if name else None
+        if ST.known(name): fn = lambda sl: ST.run(name, sl, card.get("set"), step_ctx(S, os.path.join(S, "_run"), card["id"], {}))
         if fn is None: res["raised"] = {"type": "NoTool", "message": "tools.py has no function named %s" % name, "where": "", "blocked": False}
         else:
             del BLOCKS[:]
             try:
+                with engine_io(): open(os.path.join(S, "_run", "called"), "w").close()   # the dashboard reads this: a process that ends without a result and without this file never reached the tool
                 r = fn(dict(spec.get("slots") or {}))
                 if isinstance(r, (tuple, list)) and len(r) == 2 and isinstance(r[0], str) and isinstance(r[1], dict):
                     res["status"] = r[0]; res["values"] = {str(k): (v if isinstance(v, (str, int, float, bool, type(None))) else str(v)) for k, v in r[1].items()}

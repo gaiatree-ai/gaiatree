@@ -8,9 +8,10 @@ Settings it reads (settings.json, then settings.local.json beside it, which is n
   options   optional, Ollama only: extra options, for example {"num_gpu": 0} to run on the processor and memory only
   request   optional, openai only: extra request fields, for example {"ctx_size": 4096} on Lemonade
   api_key   optional: sent as a Bearer key
+A call may carry a schema (a card that fills several fields): it is forced on the server (Ollama format, or a strict json_schema on an openai-style server); if the server refuses it, the call is made again without it.
 Every call runs with temperature 0 and with the model's thinking turned off.
 """
-import json, time, urllib.request
+import json, time, urllib.error, urllib.request
 
 def _call(url, body=None, key=None, timeout=600):
     h = {"Content-Type": "application/json"}
@@ -23,8 +24,10 @@ def runtime(cfg):
     if rt not in ("ollama", "openai"): raise ValueError("settings.json: runtime must be ollama or openai, not %s" % rt)
     return rt
 
-def chat(cfg, messages, max_tokens, timeout=600):
-    """Asks the model once. Returns {"text", "in", "out", "seconds"}; "in" and "out" are token counts from the server."""
+def chat(cfg, messages, max_tokens, timeout=600, schema=None):
+    """Asks the model once. Returns {"text", "in", "out", "seconds"}; "in" and "out" are token counts from the server.
+    schema (optional): an object schema the server is asked to force the answer into; the result then also has "forced" (False when the server refused the schema and the call was made without it)."""
+    if schema is not None: return _chat_forced(cfg, messages, max_tokens, timeout, schema)
     rt = runtime(cfg); host = cfg["host"].rstrip("/"); t0 = time.time()
     if rt == "ollama":
         opts = {"num_ctx": int(cfg["window"]), "num_predict": int(max_tokens), "temperature": 0.0}
@@ -36,6 +39,27 @@ def chat(cfg, messages, max_tokens, timeout=600):
     d = _call(host + "/v1/chat/completions", body, cfg.get("api_key"), timeout)
     u = d.get("usage") or {}; m = ((d.get("choices") or [{}])[0].get("message")) or {}
     return {"text": m.get("content") or "", "in": u.get("prompt_tokens"), "out": u.get("completion_tokens"), "seconds": round(time.time() - t0, 2)}
+
+def _chat_forced(cfg, messages, max_tokens, timeout, schema):
+    """The same call as chat, with the answer forced into an object schema: Ollama's format, or on an OpenAI-style server (Lemonade) a strict json_schema response format.
+    A refusal from the server (an HTTP error) is answered by making the call again without the schema."""
+    rt = runtime(cfg); host = cfg["host"].rstrip("/"); t0 = time.time()
+    try:
+        if rt == "ollama":
+            opts = {"num_ctx": int(cfg["window"]), "num_predict": int(max_tokens), "temperature": 0.0}
+            opts.update(cfg.get("options") or {})
+            d = _call(host + "/api/chat", {"model": cfg["model"], "stream": False, "think": False, "messages": messages, "options": opts, "format": schema}, cfg.get("api_key"), timeout)
+            return {"text": d["message"].get("content") or "", "in": d.get("prompt_eval_count"), "out": d.get("eval_count"), "seconds": round(time.time() - t0, 2), "forced": True}
+        body = {"model": cfg["model"], "stream": False, "messages": messages, "max_tokens": int(max_tokens), "temperature": 0.0, "enable_thinking": False,
+                "response_format": {"type": "json_schema", "json_schema": {"name": "out", "strict": True, "schema": schema}}}
+        body.update(cfg.get("request") or {})
+        d = _call(host + "/v1/chat/completions", body, cfg.get("api_key"), timeout)
+        u = d.get("usage") or {}; m = ((d.get("choices") or [{}])[0].get("message")) or {}
+        return {"text": m.get("content") or "", "in": u.get("prompt_tokens"), "out": u.get("completion_tokens"), "seconds": round(time.time() - t0, 2), "forced": True}
+    except urllib.error.HTTPError:
+        r = chat(cfg, messages, max_tokens, timeout)
+        r["forced"] = False; r["seconds"] = round(time.time() - t0, 2)
+        return r
 
 def loaded(cfg):
     """The models the server holds in memory now, for the watchers: [{"name", "size", "size_vram"}]. Empty when the server does not say."""
