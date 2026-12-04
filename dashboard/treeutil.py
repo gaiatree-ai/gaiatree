@@ -295,6 +295,8 @@ def check_tree(T, tools_text, window, budget, ran_ids):
             names_seen.add(sn)
             if s.get("who") == "fixed" and not str(s.get("value") or "").strip(): P.append("%s has a fixed slot %s with no text in it." % (name(b), sn or "(no name)"))
             if "path" in s and not isinstance(s["path"], bool): P.append("%s: the slot %s has path set to %s; it must be true or false." % (name(b), sn, json.dumps(s["path"])))
+            if "optional" in s and not isinstance(s["optional"], bool): P.append("%s: the slot %s has optional set to %s; it must be true or false." % (name(b), sn, json.dumps(s["optional"])))
+            elif "optional" in s and s.get("who") != "you": P.append("%s: the slot %s has an optional setting, but only a slot the user fills in (who: you) can be optional." % (name(b), sn))
             if k == "tool" and s.get("who") == "fixed" and sn == "Work folder" and R.work_folder_problem(s.get("value")): P.append("%s: %s." % (name(b), R.work_folder_problem(s.get("value"))))
             if k == "tool" and s.get("who") == "fixed" and sn != "Work folder" and s.get("path") is None and TK_path_like(s.get("value")) and not PATH_NAME_RE.search(sn.lower()):
                 W.append("%s: the fixed slot %s holds %s, which looks like a place on disk. Mark the slot \"path\": true (or false if it is not one) so tests never use the real place." % (name(b), sn, json.dumps(str(s.get("value"))[:80])))

@@ -1070,9 +1070,9 @@ def tail_text(path, n=4096):
 def claude_pass(j, st, message):
     """one pass, run to its end in the calling thread: streams Claude's lines into the turn file, keeps the session id, logs the pass.
     st: turn id, role (build, fix or tests), dir (where the turn file goes), stopped, auto. Returns (pass row, result)."""
-    cd = claude_dir(j); tid = st["turn"]; t0 = time.time(); result = None; role = st.get("role") or "build"; sub = st.get("dir") or "turns"
+    cd = claude_dir(j); tid = st["turn"]; t0 = time.monotonic(); result = None; role = st.get("role") or "build"; sub = st.get("dir") or "turns"
     own_session = role != "tests"   # the test writer never resumes: a fresh conversation every time
-    tf = None; size = [0]; lim_usd, lim_min = claude_limits(R.load_settings()); deadline_at = t0 + lim_min * 60   # one deadline and one spending cap for the whole pass, a retry included
+    tf = None; size = [0]; lim_usd, lim_min = claude_limits(R.load_settings()); deadline_at = t0 + lim_min * 60   # (monotonic clock, so a changed system clock cannot move it) one deadline and one spending cap for the whole pass, a retry included
     def put(o):
         if tf: tf.write(json.dumps(o, ensure_ascii=False) + "\n"); tf.flush()
     def once(resume, usd=None):
@@ -1087,7 +1087,7 @@ def claude_pass(j, st, message):
         pump = threading.Thread(target=pump_limited, args=(p.stderr, errf), daemon=True); pump.start()
         def late():   # the wall-clock limit of a pass: past it the pass is ended and reported, never left waiting
             st["deadline"] = True; kill_tree(p)
-        timer = threading.Timer(max(0.1, deadline_at - time.time()), late); timer.daemon = True; timer.start()
+        timer = threading.Timer(max(0.1, deadline_at - time.monotonic()), late); timer.daemon = True; timer.start()
         try:
             if st["stopped"]: kill_tree(p)   # Stop was pressed while this pass was starting
             try: p.stdin.write(message.encode("utf-8")); p.stdin.close()
@@ -1115,10 +1115,14 @@ def claude_pass(j, st, message):
         put({"type": "gaiatree_start", "message": message, "t": datetime.now().isoformat(timespec="seconds")})
         sid = claude_session(j) if own_session else None; base = claude_session_cost(j) if sid else 0
         result, rc = once(sid)
-        if sid and not st["stopped"] and not st.get("deadline") and not hit_cap(result) and ((result is None and rc != 0) or (result and result.get("is_error"))):
+        if result is None and rc != 0 and not st["stopped"] and not st.get("deadline"):   # no result at all: what this try cost cannot be read, so it is never retried (a retry would get a fresh spending allowance)
+            st["cost_unknown"] = True
+            try: put({"type": "gaiatree_error", "text": "Claude ended without a result, so what this pass cost could not be read. The pass was not retried."})
+            except Exception: pass
+        if sid and not st["stopped"] and not st.get("deadline") and not hit_cap(result) and result and result.get("is_error"):
             put({"type": "gaiatree_retry", "text": "The earlier conversation could not be continued, so this is a new conversation."})
             first = result; first_cost = max(0, ((first or {}).get("total_cost_usd") or 0) - base); left = lim_usd - first_cost
-            if time.time() < deadline_at and left > 0: claude_save_session(j, None); base = 0; result, rc = once(None, round(left, 6))   # the new conversation gets only what is left of the pass's time and money
+            if time.monotonic() < deadline_at and left > 0: claude_save_session(j, None); base = 0; result = None; result, rc = once(None, round(left, 6))   # the new conversation gets only what is left of the pass's time and money; each try keeps its own record (a retry that cannot start leaves the first try counted once, in first)
             else: first = None   # nothing is left, so the pass ends with this result
         if own_session and result and (not result.get("is_error") or hit_cap(result)) and result.get("session_id"): claude_save_session(j, result["session_id"], result.get("total_cost_usd") or 0)
     except Exception as ex:
@@ -1128,10 +1132,11 @@ def claude_pass(j, st, message):
         try:
             u = (result or {}).get("usage") or {}; u0 = (first or {}).get("usage") or {}   # first: the earlier try of a pass that started a new conversation; its tokens and cost count too
             row = {"t": datetime.now().isoformat(timespec="seconds"), "turn": tid, "role": role, "message": st["message"][:200], "model": R.load_settings().get("claude_model") or "default",
-                   "num_turns": ((result or {}).get("num_turns") or 0) + ((first or {}).get("num_turns") or 0) or None, "seconds": round(time.time() - t0, 1), "in": (u.get("input_tokens") or 0) + (u0.get("input_tokens") or 0), "cache_new": (u.get("cache_creation_input_tokens") or 0) + (u0.get("cache_creation_input_tokens") or 0),
+                   "num_turns": ((result or {}).get("num_turns") or 0) + ((first or {}).get("num_turns") or 0) or None, "seconds": round(time.monotonic() - t0, 1), "in": (u.get("input_tokens") or 0) + (u0.get("input_tokens") or 0), "cache_new": (u.get("cache_creation_input_tokens") or 0) + (u0.get("cache_creation_input_tokens") or 0),
                    "cache_read": (u.get("cache_read_input_tokens") or 0) + (u0.get("cache_read_input_tokens") or 0), "out": (u.get("output_tokens") or 0) + (u0.get("output_tokens") or 0), "cost": round(max(0, ((result or {}).get("total_cost_usd") or 0) - base) + (first_cost if first else 0), 6),
                    "is_error": bool(st["stopped"] or result is None or result.get("is_error"))}
             if st["stopped"]: row["stopped"] = True
+            if st.get("cost_unknown"): row["cost_unknown"] = True; row["is_error"] = True
             if st.get("deadline"):
                 row["deadline"] = True; row["is_error"] = True
                 try: put({"type": "gaiatree_error", "text": "This pass was stopped after %s minutes, the limit (claude_max_minutes in settings.json)." % claude_limits(R.load_settings())[1]})
@@ -1514,7 +1519,10 @@ def validate_loop(j, L):
                     if bad: return end(*bad)
                     now = {}   # what this pass saved: card -> number of tests (never the tests that were there before)
                     for per in TK.SAVES.get(td, [])[mark:]: now.update(per)
-                    miss = [t for t in want if not now.get(t["id"])]; gstage = {"kind": "tests", "count": sum(now.get(t["id"], 0) for t in want), "cards": len(want) - len(miss), "wanted": len(want)}
+                    noted = set()   # cards the writer saved an unsure note for in this pass: a note is a result too, the builder is asked about it next (the job stays not validated while their tests are missing)
+                    for ns in TK.SAVED_NOTES.get(td, [])[mark:]: noted |= ns
+                    miss = [t for t in want if not now.get(t["id"]) and t["id"] not in noted]; gstage = {"kind": "tests", "count": sum(now.get(t["id"], 0) for t in want), "cards": len(want) - len(miss), "wanted": len(want)}
+                    if any(not now.get(t["id"]) and t["id"] in noted for t in want): gstage["noted_only"] = [t["name"] for t in want if not now.get(t["id"]) and t["id"] in noted]
                     if miss: gstage.update(missing=[t["name"] for t in miss], reply=clip(claude_turn_view(j, tid, False, "loop")["reply"] or "(no reply)", 1500))
                     L["stages"].append(gstage); loop_persist(j, L)
                     if not miss: break

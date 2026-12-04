@@ -33,10 +33,12 @@ foreach ($c in $cands) {
   if ($py) { break }
   if (-not (Get-Command $c.exe -ErrorAction SilentlyContinue)) { continue }
   try {
-    $args2 = @($c.pre) + @("-c", "import sys; print(sys.executable); print('%d.%d' % sys.version_info[:2])")
+    # Python prints plain ASCII JSON (json.dumps escapes any non-ASCII character), so a path with such a character survives the pipe whatever the console code page is
+    $args2 = @($c.pre) + @("-c", "import sys, json; print(json.dumps({'exe': sys.executable, 'v': '%d.%d' % sys.version_info[:2]}))")
     $out = @(& $c.exe @args2 2>$null)
-    if ($LASTEXITCODE -ne 0 -or $out.Count -lt 2) { continue }
-    $exe = ($out[0]).Trim(); $v = ($out[1]).Trim(); $parts = $v.Split(".")
+    if ($LASTEXITCODE -ne 0 -or $out.Count -lt 1) { continue }
+    $info = ($out -join "`n") | ConvertFrom-Json
+    $exe = ([string]$info.exe).Trim(); $v = ([string]$info.v).Trim(); $parts = $v.Split(".")
     if ([int]$parts[0] -eq 3 -and [int]$parts[1] -ge 10 -and (Test-Path $exe)) { $py = $exe; $pyVer = $v }
   } catch { }
 }
@@ -162,6 +164,9 @@ if ($modelPresent) { Good "ready to run: a finished job can run now (Python, the
 if ($canBuild) { Good "ready to build: Claude Code is installed and signed in" } else { Miss "not ready to build: Claude Code is missing or not signed in (see above). Running finished jobs does not need it." }
 
 Say ""
-if ($NoStart) { Say "Done. Start the dashboard with start.cmd"; exit 0 }
+if ($NoStart) {
+  if ($modelPresent) { Say "Done. Start the dashboard with start.cmd"; exit 0 }
+  Say "Done, but not ready to run: the model is not on the server (see above). Start the dashboard with start.cmd once it is."; exit 2   # a non-zero exit code, so a script that calls this can tell
+}
 Say "4. Starting the dashboard at http://127.0.0.1:$Port  (the page opens when the server answers; close this window to stop it)"
 & $py (Join-Path $here "dashboard\server.py") --jobs $jobs --port $Port --open

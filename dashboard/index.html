@@ -189,6 +189,7 @@ pre { margin: 0; font-family: var(--mono); font-size: 12px; background: var(--ch
 .meter u.hot { background: var(--warn); }
 .llmbox { font-family: var(--mono); font-size: 12px; background: var(--chat); border: 1px solid var(--line2); border-radius: 8px; padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1 1 auto; margin: 0; }
 .fld { display: flex; flex-direction: column; gap: 4px; }
+.askq { font-size: 14px; color: var(--ink); text-transform: none; letter-spacing: normal; font-weight: 400; }
 .fld input, .fld textarea, .fld select { font-size: 13px; }
 .nrow, .srow { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; font-size: 12.5px; }
 .srow .two { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
@@ -288,7 +289,7 @@ td a { color: var(--ink); text-decoration: underline; cursor: pointer; font-fami
 .rnote.bl { color: var(--warn); }
 .fillbox { display: flex; flex-direction: column; gap: 8px; max-width: 560px; }
 .ready { font-size: 12px; margin-top: 6px; display: flex; flex-direction: column; gap: 2px; }
-.ready .bad { color: var(--bad); } .ready .ok { color: var(--ok); }
+.ready .bad { color: var(--bad); } .ready .ok { color: var(--ok); } .ready .mute { color: var(--mute); }
 .btnnote { font-size: 12px; color: var(--mute); }
 #narrowBar { display: none; }
 @media (max-width: 900px) {
@@ -638,12 +639,14 @@ function fillBox(g) {
   var w = S.run && S.run.waiting, fields = arr((w && w.fields) || g.fields), key = (S.runId || "") + ":" + (w ? w.occurrence : "");
   var vals = S.fill[key] || (S.fill[key] = {});
   var box = h("div", { class: "fillbox" }), go = h("button", { class: "btn go", text: "Continue" });
-  var upd = function () { go.disabled = !fields.length || !fields.every(function (f) { return (vals[f.name] || "").trim(); }); };
+  var upd = function () { go.disabled = !fields.length || !fields.every(function (f) { return f.optional === true || (vals[f.name] || "").trim(); }); };   // an optional field may stay empty
   fields.forEach(function (f) {
-    var ta = h("textarea", { rows: "2", "aria-label": f.name }); ta.value = vals[f.name] || ""; ta.oninput = function () { vals[f.name] = ta.value; upd(); };
-    box.appendChild(h("label", { class: "fld" }, h("span", { class: "lbl", text: (f.ask || f.name) + (f.cap ? " (" + roomText(f.cap) + ")" : "") }), ta));   // the card's own question when it has one, else the slot's name
+    var ta = h("textarea", { rows: "2", "aria-label": f.ask || f.name }); ta.value = vals[f.name] || ""; ta.oninput = function () { vals[f.name] = ta.value; upd(); };
+    var more = (f.optional === true ? " (optional)" : "") + (f.cap ? " (" + roomText(f.cap) + ")" : "");
+    // the card's own question is shown as a plain sentence at normal size (the small capitals of the labels are hard to read in a question); a bare slot name keeps the label style
+    box.appendChild(h("label", { class: "fld" }, f.ask ? h("span", { class: "askq", text: f.ask + more }) : h("span", { class: "lbl", text: f.name + more }), ta));
   });
-  go.onclick = function () { var out = {}; fields.forEach(function (f) { out[f.name] = vals[f.name]; }); sendAnswer("fill", "", "Filled in: " + fields.map(function (f) { return f.name; }).join(", "), out); };
+  go.onclick = function () { var out = {}; fields.forEach(function (f) { out[f.name] = vals[f.name] || ""; }); sendAnswer("fill", "", "Filled in: " + fields.map(function (f) { return f.name; }).join(", "), out); };
   upd(); box.appendChild((function () { var d = h("div", { class: "gbtns" }, go); stopButtons().forEach(function (b) { d.appendChild(b); }); return d; })());
   return box;
 }
@@ -785,10 +788,11 @@ function renderComposer() {
     ta.disabled = !ok || cw; ta.placeholder = S.cl.info && !S.cl.info.installed ? "Claude Code is not installed" : cw ? "Claude is working..." : "Message Claude";
     $("stopBtn").hidden = !cw; $("sendBtn").hidden = cw; $("sendBtn").disabled = !ok;
   } else {
-    ta.disabled = !run || a;
-    ta.placeholder = a ? "Running..." : w ? "Advice for this approval step" : "Type a request";
+    var fill = w && S.run.waiting.gate_kind === "fill";   // a fill-in stop is answered in its fields, not in this box
+    ta.disabled = !run || a || fill;
+    ta.placeholder = a ? "Running..." : fill ? "Fill in the fields above" : w ? "Advice for this approval step" : "Type a request";
     $("stopBtn").hidden = !(run && a); $("sendBtn").hidden = run && a;
-    $("sendBtn").disabled = !run;
+    $("sendBtn").disabled = !run || fill;
   }
   var cinst = !!(S.cl.info && S.cl.info.installed), cwk = !!S.cl.working;
   $("newConv").disabled = !S.job || !cinst || cwk; $("valBtn").disabled = !S.job || !cinst || cwk;
@@ -1125,7 +1129,8 @@ function readyNode() {
   var r = S.ready, box = h("div", { class: "ready" }); box.appendChild(h("div", { class: "lbl", text: "Ready to build and run?" }));
   if (!r) { box.appendChild(h("div", { class: "mute", text: "Checking..." })); return box; }
   var line = function (ok, text) { box.appendChild(h("div", { class: ok ? "ok" : "bad", text: (ok ? "Yes: " : "No: ") + text })); };
-  line(r.claude.installed && r.claude.signed_in !== false, r.claude.installed ? (r.claude.signed_in === false ? "Claude Code is installed but not signed in. Run claude once in a terminal and sign in." : "Claude Code is installed" + (r.claude.signed_in ? " and signed in." : ".")) : "Claude Code is not installed.");
+  if (r.claude.installed && r.claude.signed_in == null) box.appendChild(h("div", { class: "mute", text: "Could not tell: Claude Code is installed, but whether it is signed in could not be read. Run claude once in a terminal to check." }));   // unknown is not a Yes
+  else line(r.claude.installed && r.claude.signed_in !== false, r.claude.installed ? (r.claude.signed_in === false ? "Claude Code is installed but not signed in. Run claude once in a terminal and sign in." : "Claude Code is installed" + (r.claude.signed_in ? " and signed in." : ".")) : "Claude Code is not installed.");
   line(r.model_server.reachable, r.model_server.reachable ? "the local model server answers." : "the local model server is not reachable (" + (r.model_server.host || "no host set") + "). Start it or fix the host in settings.json.");
   if (r.model_server.reachable) line(r.model.present, r.model.present ? "the model " + r.model.name + " is there." : "the model " + r.model.name + " is not on the server. Pull it or change the model in settings.json.");
   box.appendChild(h("div", { class: "mute", text: "Limits for one Claude pass: $" + r.claude_max_usd + " (claude_max_usd) and " + r.claude_max_minutes + " minutes (claude_max_minutes), both in settings.json. A pass that reaches either one is stopped and reported." }));
@@ -1734,9 +1739,19 @@ function measure(body) {
 }
 
 // ---------- tests tab
+function scrollParent(el) {
+  for (; el && el !== document.body; el = el.parentNode) { if (el.scrollHeight > el.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(el).overflowY)) return el; }
+  return null;
+}
 function loadTests() {
   if (!S.job) return Promise.resolve(); var job = S.job;
-  return japi(("tests")).then(function (d) { if (job !== S.job) return; S.tests = d; if (d.validity) { S.validity = d.validity; renderValidity(); } resultsChanged("resSig", [d.last_run, JSON.stringify(d.totals)].join("|")); renderTests(); }).catch(function (e) { note(e.message); });
+  return japi(("tests")).then(function (d) {
+    if (job !== S.job) return;
+    var sig = job + "|" + (S.cl && S.cl.working ? 1 : 0) + "|" + JSON.stringify(d);   // the reply as it came: the tab is drawn again only when it differs from what is shown
+    if (S.testsSig === sig && S.tests) return;
+    S.testsSig = sig; S.tests = d; if (d.validity) { S.validity = d.validity; renderValidity(); } resultsChanged("resSig", [d.last_run, JSON.stringify(d.totals)].join("|"));
+    var sp = scrollParent($("testsBox")), top = sp ? sp.scrollTop : 0; renderTests(); if (sp) sp.scrollTop = top;   // and the scroll position stays
+  }).catch(function (e) { note(e.message); });
 }
 function cut(x, n) { x = fmt(x); return x.length > n ? x.slice(0, n - 3) + "..." : x; }
 function renderTests() {

@@ -349,6 +349,32 @@ try:
         try: os.remove(os.path.join(d3, "claude", "turns", st5["turn"] + ext))
         except OSError: pass
 
+    # I A1: a first try that ends with no result (cost unknown) is not retried; a retry that cannot start does not count the first try twice
+    seen_i = []
+    def fake_cmd_i(j_, resume, usd=None):
+        seen_i.append((resume, usd))
+        if mode_i[0] == "noresult": return [sys.executable, "-c", "import sys; sys.stdin.read(); sys.exit(3)"]
+        if resume is None: raise OSError("cannot start")
+        return [sys.executable, "-c", "import sys, json; sys.stdin.read(); print(json.dumps({'type': 'result', 'is_error': True, 'total_cost_usd': 1.0, 'usage': {'input_tokens': 10, 'output_tokens': 5}, 'num_turns': 2, 'session_id': 's1'})); sys.exit(1)"]
+    mode_i = ["noresult"]
+    try:
+        SV.claude_cmd = fake_cmd_i; SV.claude_session = lambda j_: "old"; SV.claude_session_cost = lambda j_: 0.2; SV.claude_save_session = lambda *a: None; SV.claude_limits = lambda cfg: (3, 45)
+        sti = {"turn": "20261204-040404", "proc": None, "working": True, "stopped": False, "message": "x", "role": "build"}
+        rowi, resi = SV.claude_pass(j3, sti, "x")
+        tfi = open(os.path.join(d3, "claude", "turns", sti["turn"] + ".jsonl"), encoding="utf-8").read()
+        check("I A1 a first try with no result is not retried automatically (one launch only)", len(seen_i) == 1 and "gaiatree_retry" not in tfi, seen_i)
+        check("I A1 ...the pass says its cost could not be read, in plain words", "could not be read" in tfi and rowi.get("cost_unknown") is True and rowi["is_error"] is True, (rowi, tfi[-300:]))
+        mode_i[0] = "badretry"; del seen_i[:]
+        sti2 = {"turn": "20261204-040405", "proc": None, "working": True, "stopped": False, "message": "x", "role": "build"}
+        rowi2, resi2 = SV.claude_pass(j3, sti2, "x")
+        check("I A1 a retry that fails to launch counts the first try once (1.0 - 0.2 base = 0.80, not 1.60)", len(seen_i) == 2 and abs(rowi2["cost"] - 0.8) < 0.001 and rowi2["in"] == 10 and rowi2["is_error"], (seen_i, rowi2))
+    finally:
+        for k, v in saved_fn.items(): setattr(SV, k, v)
+    for t_ in (sti["turn"], sti2["turn"]):
+        for ext in (".jsonl", ".err.txt"):
+            try: os.remove(os.path.join(d3, "claude", "turns", t_ + ext))
+            except OSError: pass
+
     import io
     ef = os.path.join(d3, "claude", "pump.err.txt")
     with open(ef, "w", encoding="utf-8") as fh: SV.pump_limited(io.BytesIO(b"e" * (SV.ERR_CAP * 3)), fh)
@@ -427,6 +453,13 @@ try:
     check("G a slot asked of the user with no ask is a warning that says to add the question", any("has no ask" in w and "Who" in w for w in c["warnings"]), c["warnings"])
     FILL["blocks"][0]["slots"][0]["ask"] = "Who is it for?"; c = check_of(FILL); check("G with an ask there is no such warning", not any("has no ask" in w for w in c["warnings"]), c["warnings"])
     FILL["blocks"][0]["slots"][0]["ask"] = 5; c = check_of(FILL); check("G an ask that is not text is a problem", any("ask that is not text" in p for p in c["problems"]), c["problems"])
+    FILL["blocks"][0]["slots"][0]["ask"] = "Who is it for?"; s0 = FILL["blocks"][0]["slots"][0]; who0 = s0.get("who")
+    for val, good in ((True, True), (False, True), ("yes", False), (1, False)):
+        s0["optional"] = val; c = check_of(FILL)
+        check("I B1 check_tree: optional %s on a slot the user fills in is %s" % (json.dumps(val), "accepted" if good else "a problem"), (not any("optional" in p for p in c["problems"])) == good, c["problems"])
+    s0["optional"] = True; s0["who"] = "fixed"; s0["value"] = "x"; c = check_of(FILL)
+    check("I B1 check_tree: optional on a slot that is not the user's (fixed) is a problem that says so", any("only a slot the user fills in" in p and "Who" in p for p in c["problems"]), c["problems"])
+    s0.pop("optional", None); s0.pop("value", None); s0["who"] = who0; s0.pop("ask", None); c = check_of(FILL)
     import treeutil as TUG
     NLG = chr(10); two = NLG.join(["KEEP = 1", "KEEP = 2", "def f(slots):", "    x = 1", "    x = 2", "    return ('ok', {})", "def f(slots): return ('ok', {})", ""])
     check("G repeated_names finds a function and a plain name defined twice at the top level, and nothing inside a function", TUG.repeated_names(two) == [("KEEP", [1, 2]), ("f", [3, 7])], TUG.repeated_names(two))
@@ -678,6 +711,25 @@ try:
         pr = subprocess.run(["powershell", "-NoProfile", "-Command", "$t=$null;$e=$null;$n=0;foreach($f in @('install.ps1','start.ps1')){[void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path '%s' $f),[ref]$t,[ref]$e);$n+=$e.Count};$n" % POC.replace("'", "''")], capture_output=True, text=True)
         check("F A6 install.ps1 and start.ps1 have no PowerShell parse errors", pr.stdout.strip() == "0", pr.stdout + pr.stderr)
     else: skip("F A6 PowerShell parse of install.ps1 and start.ps1", "no powershell on this computer")
+    # I A2: the Python discovery reads ASCII-safe JSON, so a path with a non-ASCII character survives
+    check("I A2 install.ps1 reads the Python discovery as JSON (json.dumps in Python, ConvertFrom-Json in PowerShell), not as two plain lines", "json.dumps(" in ins and "ConvertFrom-Json" in ins and "print(sys.executable)" not in ins, "")
+    if shutil.which("powershell"):
+        blk = re.search(r"\$py = \$null; \$pyVer = \"\".*?(?=\nif \(\$py\) \{ Good)", ins, re.S)
+        ps_tmp = os.path.join(tempfile.mkdtemp(prefix="gt-ps-"), "disc.ps1")
+        jtxt = json.dumps({"exe": "C:" + BS + "Users" + BS + "Jos" + chr(233) + BS + "py.exe"})   # ASCII-escaped, the way Python's json.dumps writes it
+        with open(ps_tmp, "w", encoding="utf-8-sig") as fh: fh.write((blk.group(0) if blk else "") + "\nWrite-Output ('PY=' + $py)\nWrite-Output ('VER=' + $pyVer)\n$u = '" + jtxt + "' | ConvertFrom-Json\nWrite-Output ('U=' + (($u.exe.ToCharArray() | ForEach-Object { [int]$_ }) -join ','))\n")
+        pr = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_tmp], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        ou = dict(l.split("=", 1) for l in pr.stdout.splitlines() if "=" in l)
+        check("I A2 the discovery step found a real Python through the JSON route (an existing file, a 3.x version)", blk is not None and os.path.isfile(ou.get("PY", "")) and re.match(r"3\.\d+$", ou.get("VER", "")), pr.stdout + pr.stderr)
+        check("I A2 an ASCII-escaped path with a non-ASCII character reads back as that character (e-acute is code 233)", "233" in ou.get("U", "").split(","), pr.stdout + pr.stderr)
+        shutil.rmtree(os.path.dirname(ps_tmp), ignore_errors=True)
+    else: skip("I A2 PowerShell discovery of Python", "no powershell on this computer")
+    # I C: monotonic deadlines, a non-zero exit from -NoStart when not ready
+    rsrc = open(os.path.join(POC, "runner.py"), encoding="utf-8").read(); ssrc = open(os.path.join(DASH, "server.py"), encoding="utf-8").read()
+    pass_src = ssrc[ssrc.index("def claude_pass("):ssrc.index("def last_turn_id(")]
+    check("I C1 the ledger lock's wait is measured with time.monotonic (no time.time in it)", "t0 = time.monotonic()" in rsrc and "time.monotonic() - t0 > LOCK_WAIT" in rsrc and "time.time() - t0 > LOCK_WAIT" not in rsrc, "")
+    check("I C1 a Claude pass's deadline, its timer, its retry check and its seconds use time.monotonic (time.time is not used in the pass)", "time.time()" not in pass_src and pass_src.count("time.monotonic()") >= 4, pass_src.count("time.monotonic()"))
+    check("I C2 install.ps1 -NoStart exits non-zero (2) when the model is not on the server, and 0 when it is", re.search(r"if \(\$NoStart\) \{\s*if \(\$modelPresent\) \{[^}]*exit 0 \}[\s\S]*?exit 2", ins) is not None, "")
     settings = json.load(open(os.path.join(POC, "settings.json"))); import server as _SV10; lim = _SV10.claude_limits(settings); check("10 the settings name a model and host, and the Claude spending and time limits resolve to positive values", settings.get("model") and settings.get("host") and lim[0] > 0 and lim[1] > 0, (settings, lim))
     check("10 the program has the kit and the page", os.path.isfile(os.path.join(POC, "kit", "01_role.md")) and os.path.isfile(os.path.join(POC, "dashboard", "index.html")), "")
     mr = os.path.join(POC, "make_release.py")

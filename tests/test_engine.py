@@ -353,6 +353,34 @@ rc, out = run(d, "r1"); n0 = len(REQS)
 rc, out = run(d, "r1", "--answer", "fill", "--gate-occurrence", "1", "--values", '{"Msg": "hi there"}')
 check("8 a write card: no model call before the answer, then it runs with the value", n0 == 0 and len(REQS) == 1 and "hi there" in REQS[0]["messages"][1]["content"], out)
 
+# I B1 and B3: optional fields, and the words on a stop whose every field has its own question
+def opt_tree(asks=True, optional=True):
+    c = tool("f", "use", [W("@end", "ok")])
+    c["slots"] = [{"name": "Ask", "who": "you", "ask": "Which one?" if asks else None}, {"name": "Other", "who": "you", "ask": "Anything else to add?" if asks else None, **({"optional": True} if optional else {})}]
+    for s in c["slots"]:
+        if s["ask"] is None: del s["ask"]
+    return {"title": "t", "start": "f", "blocks": [c]}
+d = mkjob("t_fill5", opt_tree(), tools_f)
+rc, out = run(d, "r1"); st = state(d, "r1"); ge = [e for e in events(d, "r1") if e["kind"] == "gate"][-1]; occ5 = str(st["gate"]["occurrence"])
+check("I B3 when every field has a question, the stop's line does not list slot names", ge["say"] == "This step needs a few answers from you." and "Ask" not in ge["say"] and "Other" not in ge["say"], ge["say"])
+check("I B1 an optional slot is handed on to the stop's fields as optional (a required one carries no such key)", ge["fields"] == [{"name": "Ask", "cap": None, "ask": "Which one?"}, {"name": "Other", "cap": None, "ask": "Anything else to add?", "optional": True}], ge["fields"])
+rc, out = run(d, "r1", "--answer", "fill", "--gate-occurrence", occ5, "--values", json.dumps({"Ask": " ", "Other": ""}))
+check("I B1 a required field must still have text (an empty one is refused, the stop stays)", rc == 2 and "REFUSED" in out and "Ask" in out and state(d, "r1")["gate"]["kind"] == "fill" and not fcnt(d), out)
+rc, out = run(d, "r1", "--answer", "fill", "--gate-occurrence", occ5, "--values", json.dumps({"Ask": "first", "Other": ""}))
+check("I B1 an optional field left empty is accepted: the card runs with it empty and the run finishes", fcnt(d) == ["first|"] and events(d, "r1")[-1]["result"] == "finished", fcnt(d) + [out[-200:]])
+check("I B1 ...and the slot is remembered as skipped for this run", state(d, "r1").get("skipped") == ["f|Other"], state(d, "r1").get("skipped"))
+# a run that comes back to the same card does not stop again for the skipped optional slot (only for what is still missing)
+d = mkjob("t_fill6", opt_tree(), tools_f)
+rc, out = run(d, "r1")
+st6 = state(d, "r1"); st6["skipped"] = ["f|Other"]; st6.pop("gate", None); st6["values"] = {"Ask": ""}; st6["at"] = "f"; json.dump(st6, open(os.path.join(d, "runs", "r1", "state.json"), "w"))
+rc, out = run(d, "r1", "--resume-at", "f"); ge6 = [e for e in events(d, "r1") if e["kind"] == "gate"][-1]
+check("I B1 a skipped optional slot is not asked for again: the new stop has only the required field", [f["name"] for f in ge6["fields"]] == ["Ask"], ge6["fields"])
+d = mkjob("t_fill7", opt_tree(asks=False), tools_f)
+rc, out = run(d, "r1"); ge7 = [e for e in events(d, "r1") if e["kind"] == "gate"][-1]
+check("I B3 when a field has no question of its own the line stays as it was and names the slots", ge7["say"] == "This step needs you to fill in: Ask, Other." and ge7["fields"][1].get("optional") is True, ge7)
+rc, out = run(d, "r1", "--values", json.dumps({"Ask": "", "Other": "x"}))
+check("I B1 an empty run value is still refused at the start (only a fill-in answer may leave an optional field empty)", rc != 0 and "empty" in out, out[-300:])
+
 # =====================================================================  9  hardening pass D (A1 guard, A2 one-time steps, A3 approvals)
 tools_d = """import os, sys, json, socket, sqlite3, time
 HERE = os.path.dirname(os.path.abspath(__file__))

@@ -513,6 +513,12 @@ if shutil.which("node"):   # the page's own functions for the notes, the waiting
     except Exception: rows_e = [["page_check_e.js did not run", False, (pr.stdout + pr.stderr)[-300:]]]
     for n_, ok_, d_ in rows_e: check("E page " + n_, ok_, d_)
 else: SKIPPED.append("E page checks"); print("skip  E page checks  <- node is not installed", flush=True)
+if shutil.which("node"):   # pass I: the fill-in stop (questions, optional fields, the message box) and the Tests tab refresh
+    pr = subprocess.run(["node", os.path.join(_gt.TESTS, "page_check_i.js"), os.path.join(DASH, "index.html")], capture_output=True, text=True, timeout=60)
+    try: rows_i = json.loads(pr.stdout.strip().splitlines()[-1])
+    except Exception: rows_i = [["page_check_i.js did not run", False, (pr.stdout + pr.stderr)[-300:]]]
+    for n_, ok_, d_ in rows_i: check("I page " + n_, ok_, d_)
+else: SKIPPED.append("I page checks"); print("skip  I page checks  <- node is not installed", flush=True)
 
 # ======================================================== hardening pass H: the test writer must be able to read its targets however large the job is
 # item 1: narrow replies (list_test_targets takes cards; with none it is a short index; a reply is never longer than about 20,000 characters)
@@ -624,6 +630,113 @@ check("H 4 hook: Grep of the whole projects folder, or of the session folder abo
 check("H 4 hook: the rest is as before (job files refused, its tests folder allowed, the builder unchanged, the test writer still cannot write)", hook_s("Read", {"file_path": os.path.join(jd4, "tools.py")}) == 2 and hook_s("Read", {"file_path": os.path.join(jd4, "tests", "tests.json")}) == 0 and hook_s("Write", {"file_path": mine_}) == 2 and hook_s("Read", {"file_path": os.path.join(jd4, "tools.py")}, role="build") == 0, "")
 check("H 4 hook: a saved reply under the user's own claude folder of another kind (a transcript .jsonl beside the session) is refused", hook_s("Read", {"file_path": os.path.join(CFG, "projects", PROJ, "sess-1.jsonl")}) == 2, "")
 shutil.rmtree(jdH, ignore_errors=True); shutil.rmtree(os.path.join(JOBS, JH3), ignore_errors=True); shutil.rmtree(CFG, ignore_errors=True)
+
+# ======================================================== pass I: audit 4's validation items (A3 coverage, A4 deleted files, A5 notes without tests)
+def model_tree(slots_by_card, request_cap=None):
+    """a made-up tree for the checks below: an optional request card feeding the first write card; each card is (id, slots)"""
+    blocks = []; cards = list(slots_by_card.items())
+    for k, (cid, slots) in enumerate(cards):
+        b = {"id": cid, "label": "Card " + cid, "type": "write", "playbook": "x", "instruction": "Write one short line.", "slots": slots, "next": [], "x": 1, "y": 1}
+        blocks.append(b)
+    if request_cap is not None: blocks.insert(0, {"id": "in", "label": "Request", "kind": "input", "value": "", "prefix": "", "cap": request_cap, "gives": ["Request"], "next": [{"to": cards[0][0]}], "x": 0, "y": 0})
+    return {"title": "zz-i", "start": blocks[0]["id"], "rev": 1, "blocks": blocks}
+def you(name, cap): return {"name": name, "who": "you", "send": True, "cap": cap}
+def fixed_sent(name, value): return {"name": name, "who": "fixed", "value": value, "send": True, "cap": 50}
+def tw(card, name, values=None, request=None, expect=None): return {"card": card, "name": name, "why": "x", "request": request, "values": values or {}, "expect": expect or {"max_words": 10}}
+def targets_of(T, saved=None): return {t["id"]: t for t in TK.targets(T, saved or TK.load(tempfile.mkdtemp(prefix="gt_i_")))}
+
+# A3: distinct inputs are counted after the caps (the same cut the runner makes), and a card with nothing that can vary needs one test
+TI = model_tree({"vary": [you("Note", 2)], "const": [fixed_sent("Rule", "always the same")]})   # cap 2 tokens = 8 characters
+infos = {i["id"]: i for i in TK.targets(T=TI, saved={"tests": [], "unsure": []})}
+eight = [tw("vary", "n%d" % k, {"Note": "abcdefgh" + "x" * (k + 1)}) for k in range(8)]   # all differ only after the 8th character
+c, un, errs = TK.validate(infos, eight, [], TI)
+check("I A3 eight values that differ only beyond the slot's cap count as one input: the save is refused as too few", errs and "only 1 test" in errs[0], errs)
+distinct = [tw("vary", "n%d" % k, {"Note": ("%d" % k) + "bcdefgh"}) for k in range(8)]
+c, un, errs = TK.validate(infos, distinct, [], TI)
+check("I A3 eight values that differ inside the cap are eight inputs", not errs and len(c) == 8, errs)
+check("I A3 effective_key cuts a value to its cap the way the runner does (same key for the two cut-equal values, different for two that differ inside)", TK.effective_key(infos["vary"], eight[0]) == TK.effective_key(infos["vary"], eight[5]) and TK.effective_key(infos["vary"], distinct[0]) != TK.effective_key(infos["vary"], distinct[1]), "")
+TIr = model_tree({"asked": []}, request_cap=3)   # the request is cut to 12 characters
+infos_r = {i["id"]: i for i in TK.targets(T=TIr, saved={"tests": [], "unsure": []})}
+rq = [tw("asked", "r%d" % k, request="twelve chars" + "-%d" % k) for k in range(8)]
+c, un, errs = TK.validate(infos_r, rq, [], TIr)
+check("I A3 the request is cut to the input card's cap before it is counted too", errs and "only 1 test" in errs[0], errs)
+check("I A3 a card with no request and only fixed inputs says min_tests 1; a card with a slot to fill says 8", infos["const"]["min_tests"] == 1 and infos["vary"]["min_tests"] == TK.MIN_TESTS and infos["const"]["needs_tests"] is True, (infos["const"]["min_tests"], infos["vary"]["min_tests"]))
+c, un, errs = TK.validate(infos, [tw("const", "only one")], [], TI)
+check("I A3 one test is enough to save for a card whose input cannot vary", not errs and len(c) == 1, errs)
+sv_td = tempfile.mkdtemp(prefix="gt_i_td_"); summ, errs = TK.save_batch(sv_td, infos, [tw("const", "only one")], [], TI)
+inf2 = {i["id"]: i for i in TK.targets(TI, TK.load(sv_td))}
+check("I A3 after that one test the fixed-input card no longer needs tests, and the other still does", inf2["const"]["needs_tests"] is False and inf2["const"]["tests_now"] == 1 and inf2["vary"]["needs_tests"] is True, (inf2["const"]["needs_tests"], inf2["vary"]["needs_tests"]))
+vd = TK.validity(sv_td, TI, {}, None, None)
+check("I A3 validation says in plain words that one test is enough for the fixed-input card and asks no more of it (only the other card is short)", vd["state"] == "not_validated" and not any(r["key"] == "too_few" and "Card const" in r["items"] for r in vd["reasons"]) and not any("Card const" in " ".join(r["items"]) and r["key"] == "no_tests" for r in vd["reasons"]), vd["reasons"])
+vd0 = TK.validity(tempfile.mkdtemp(prefix="gt_i_td0_"), TI, {}, None, None); nt = [r for r in vd0["reasons"] if r["key"] == "no_tests"]
+check("I A3 with no tests at all, the fixed-input card is listed with 'one test is enough' beside its name", nt and any("Card const (its input cannot change, so one test is enough)" in x for x in nt[0]["items"]) and any(x == "Card vary" for x in nt[0]["items"]), nt)
+kit_i = open(os.path.join(POC, "kit", "tests", "01_test_writer.md"), encoding="utf-8").read()
+check("I A3 the kit tells the test writer about min_tests 1 and about the cap", "`min_tests` 1" in kit_i and "past a slot's `cap`" in kit_i, "")
+
+# A4: creates_nothing fails when the tool deleted a file that was there at the start
+TOOLS_I = '''
+import os
+def _w(): return os.path.join(os.path.dirname(os.path.abspath(__file__)), "work")
+def delete_saved(slots):
+    p = os.path.join(_w(), "state", "list.csv")
+    if os.path.isfile(p): os.remove(p)
+    return "ok", {}
+def keep_saved(slots): return "ok", {}
+'''
+def cards_i():
+    wf = fixed("Work folder", "work"); sm = [{"name": "saved", "files": [], "work": [{"file": "list_two.csv", "to": "state/list.csv"}], "slots": {}, "note": "a saved list"}]
+    return [card_tool("del", "delete_saved", [W("keep", "ok")], [wf], does="deletes the saved list", samples=sm), card_tool("keep", "keep_saved", [W("@end", "ok")], [wf], does="does nothing", samples=sm)]
+jdI = mkdir_job("zz-tt-i", tree_of(cards_i()), TOOLS_I, {"allow": {}})
+for c_ in ("del", "keep"): SK.save_sample(jdI, c_, "list_two.csv", text="name,qty" + chr(10) + "a,1" + chr(10))
+tpI = os.path.join(jdI, "tree.json"); TIt = json.load(open(tpI))
+def runI(cid, **t): return TK.run_tool_test(jdI, tpI, next(b for b in TIt["blocks"] if b["id"] == cid), dict({"card": cid, "sample": "saved", "slots": {}, "expect": {"status": "ok"}}, **t))
+r = runI("del", expect={"status": "ok", "creates_nothing": True})
+check("I A4 creates_nothing fails when the tool deleted a file that was there at the start, and names it", r["outcome"] == "fail" and "deleted" in r["reason"] and "state/list.csv" in r["reason"], r)
+check("I A4 the answer shown says what was deleted", "deleted from the work folder: state/list.csv" in (r.get("answer") or ""), r.get("answer"))
+r = runI("del", expect={"status": "ok"}); check("I A4 without creates_nothing the same deletion is not judged (the test asked only for the status)", r["outcome"] == "pass", r)
+r = runI("keep", expect={"status": "ok", "creates_nothing": True}); check("I A4 a tool that leaves the saved file alone still passes creates_nothing", r["outcome"] == "pass", r)
+r = runI("del", expect={"status": "ok", "creates": ["state/list.csv"]}); check("I A4 creates is unchanged: it still fails for a file the tool did not make (already there and then gone)", r["outcome"] == "fail", r)
+
+# A5: a note is accepted on its own, and the job stays not validated while the tests are missing
+TK_td = tempfile.mkdtemp(prefix="gt_i_n_")
+summ, errs = TK.save_batch(TK_td, infos, [], [{"card": "vary", "reason": "the line says nothing about a blank note"}], TI)
+check("I A5 a call with a note and no tests at all is accepted", not errs and summ and summ["saved"] == 0 and summ["unsure"] == 1, (summ, errs))
+sv = TK.load(TK_td); check("I A5 the note is saved and open for the builder", len(sv["unsure"]) == 1 and sv["unsure"][0]["card"] == "vary" and not sv["unsure"][0].get("settled"), sv["unsure"])
+c, un, errs = TK.validate(infos, [], [], TI); check("I A5 a call with neither tests nor notes is still refused", errs == ["Give a list of tests."], errs)
+c, un, errs = TK.validate(infos, [tw("vary", "n%d" % k, {"Note": "%d" % k}) for k in range(3)], [{"card": "vary", "reason": "unclear"}], TI)
+check("I A5 a card with a note may have fewer than the minimum tests in the same call (they are saved)", not errs and len(c) == 3 and len(un) == 1, errs)
+c, un, errs = TK.validate(infos, [tw("vary", "n%d" % k, {"Note": "%d" % k}) for k in range(3)], [{"card": "const", "reason": "unclear"}], TI)
+check("I A5 ...but a note about another card does not excuse it", errs and "only 3 test" in errs[0], errs)
+vdn = TK.validity(TK_td, TI, {}, None, None)
+check("I A5 with the tests missing the job is not validated and says the case is undecided", vdn["state"] == "not_validated" and any(r["key"] == "unsure" for r in vdn["reasons"]) and any(r["key"] == "no_tests" for r in vdn["reasons"]), vdn["reasons"])
+# the loop: a note saved without tests is a result, so the builder is asked about it like any other
+JI5 = "zz-tt-i5"; jd_i5 = mkdir_job(JI5, tree_of(e_cards()), TE, {"allow": {}})
+for c_ in ("rd", "touch", "idle"): SK.save_sample(jd_i5, c_, "list_two.csv", text="name,qty" + chr(10) + "a,1" + chr(10) + "b,2" + chr(10))
+ji5 = SV.get_job(JI5); tdI5 = SV.tests_dir(ji5); CALLS5 = []
+def fake_i5(j, L, role, message):
+    CALLS5.append((role, message)); T = SV.load_tree(j)
+    if role == "tests":
+        infos5 = {i["id"]: i for i in TK.all_targets(T, TK.load(tdI5), SV.tool_names(j))}
+        tests = [{"card": c, "name": "case %d" % k, "why": "x", "sample": sm, "expect": ex} for c, rows in GOOD.items() if c != "idle" for k, (sm, ex) in enumerate(rows)]
+        res, errs = TK.save_batch(tdI5, infos5, tests, [{"card": "idle", "reason": "the card does not say what a repeat does"}], T); assert not errs, errs
+    return {"is_error": False, "stopped": False, "deadline": False, "cost": 0.01}, {}, "fake-i5-" + str(len(CALLS5))
+orig_pass_i, orig_view_i = SV.loop_pass, SV.claude_turn_view
+SV.loop_pass = fake_i5; SV.claude_turn_view = lambda j, tid, working, sub="turns": {"reply": "I could not decide idle.", "steps": [], "message": ""}
+try:
+    LI = new_loop(); SV.validate_loop(ji5, LI)
+    tg5 = [g for g in LI["stages"] if g["kind"] == "tests"]
+    check("I A5 the loop does not call a card with only a note 'missed' and does not ask the writer twice for it", len(tg5) == 1 and "missing" not in tg5[0] and tg5[0].get("noted_only") == ["idle"] and [c[0] for c in CALLS5].count("tests") == 1, (tg5, [c[0] for c in CALLS5]))
+    check("I A5 the loop then hands the note to the builder like any other (a fix pass naming the note's words)", any(g["kind"] == "notes" and g["notes"] == 1 for g in LI["stages"]) and any(c[0] == "fix" and "does not say what a repeat does" in c[1] for c in CALLS5), ([g["kind"] for g in LI["stages"]], [c[0] for c in CALLS5]))
+    check("I A5 and the job is not validated while idle has no tests", LI["state"] not in ("validated", "validated_gaps") and "idle" in " ".join(str(x) for x in (LI.get("reason") or "", LI.get("untested") or "")) or LI["state"] == "failing", (LI["state"], LI.get("reason")))
+finally:
+    SV.loop_pass = orig_pass_i; SV.claude_turn_view = orig_view_i
+shutil.rmtree(jd_i5, ignore_errors=True); shutil.rmtree(jdI, ignore_errors=True)
+# B kit words: optional fields, ask only what the step needs, and no question before the step that makes its choices
+k2 = open(os.path.join(POC, "kit", "02_card_format.md"), encoding="utf-8").read(); k3 = open(os.path.join(POC, "kit", "03_building.md"), encoding="utf-8").read()
+check("I B1 the card format kit says what optional does (true or false, only a you slot, marked '(optional)', may stay empty, not asked again)", '"optional": true' in k2 and "(optional)" in k2 and "only on a `you` slot" in k2 and "does not ask for that slot again" in k2, "")
+check("I B1 the building kit tells the builder to mark a slot optional when the step works without it and not to ask for more than the step needs", '"optional": true' in k3 and "do not ask for more than the step needs" in k3, "")
+check("I B2 the building kit says never to ask the user to choose among things an earlier step has not found or shown yet, and to ask on a later card", "must not ask the user to choose among things an earlier step has not yet found or shown" in k3 and "on a later card, after the step that produces the choices" in k3, "")
+check("I B1/B2 the new kit words give no example job", not re.search(r"order sheet|plant|shipping label|\bdating\b|\bcar upkeep\b", k2 + k3, re.I), "")
 
 for d in (jd2, jd4, jd5): shutil.rmtree(d, ignore_errors=True)
 shutil.rmtree(TMP, ignore_errors=True); shutil.rmtree(d1, ignore_errors=True)

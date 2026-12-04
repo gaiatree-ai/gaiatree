@@ -301,11 +301,11 @@ class ledger_lock:
             f.close(); raise
         return f
     def __enter__(self):
-        t0 = time.time()
+        t0 = time.monotonic()   # elapsed time is measured on the monotonic clock: a changed system clock cannot cut the wait short or stretch it
         while True:
             try: self.f = self._try(); return self
             except OSError: pass   # held by another runner, or not openable right now: wait and try again
-            if time.time() - t0 > LOCK_WAIT: raise RuntimeError("another run holds the lock on the one-time ledger (%s); try again in a moment" % os.path.basename(self.path))
+            if time.monotonic() - t0 > LOCK_WAIT: raise RuntimeError("another run holds the lock on the one-time ledger (%s); try again in a moment" % os.path.basename(self.path))
             time.sleep(0.05)
     def __exit__(self, *e):
         if self.f is not None:
@@ -550,17 +550,18 @@ def main():
             event(card, "gate", "waiting", note_="answer refused: " + why, extra={"occurrence": g.get("occurrence"), "buttons": None})
             return 2
 
-        def parse_values(txt):
-            """--values: a JSON object of slot name to text. Returns (dict, problem)"""
+        def parse_values(txt, empty_ok=False):
+            """--values: a JSON object of slot name to text. Returns (dict, problem). empty_ok: an answer to a fill stop may leave an optional field empty (the stop's own check says which)"""
             try: v = json.loads(txt)
             except Exception: return None, "--values is not valid JSON"
             if not isinstance(v, dict): return None, "--values must be a JSON object of slot name to text"
             for k, x in v.items():
                 if not isinstance(x, str): return None, "the value for %s is not text" % k
-                if not x.strip(): return None, "the value for %s is empty" % k
+                if not x.strip() and not empty_ok: return None, "the value for %s is empty" % k
                 if not control_free(x.replace(chr(10), " ")): return None, "the value for %s has a control character" % k
             return v, None
-        vals_in, bad = (parse_values(a.values) if a.values else ({}, None))
+        fill_now = answer is not None and (S.get("gate") or {}).get("kind") == "fill"
+        vals_in, bad = (parse_values(a.values, fill_now) if a.values else ({}, None))
         if bad and not (answer is not None and (S.get("gate") or {}).get("kind") == "fill"): raise ValueError(bad)
         if answer is not None:
             g = S.get("gate")
@@ -574,6 +575,12 @@ def main():
                 if answer != "fill": return refuse(at, "this stop needs the answer fill with --values")
                 if bad: return refuse(at, bad)
                 if set(vals_in) != set(names): return refuse(at, "the values must be exactly: %s (missing: %s; not asked: %s)" % (", ".join(names), ", ".join(n for n in names if n not in vals_in) or "none", ", ".join(k for k in vals_in if k not in names) or "none"))
+                empty_req = [f["name"] for f in g["fields"] if not f.get("optional") and not (vals_in.get(f["name"]) or "").strip()]
+                if empty_req: return refuse(at, "the value for %s is empty" % ", ".join(empty_req))
+                for f in g["fields"]:   # an optional field left empty is not asked for again in this run
+                    if f.get("optional") and not (vals_in.get(f["name"]) or "").strip():
+                        k_ = "%s|%s" % (g["card"], f["name"])
+                        if k_ not in S.setdefault("skipped", []): S["skipped"].append(k_)
                 S.pop("gate", None); answer = None
         S["values"].update(vals_in)
 
@@ -599,12 +606,13 @@ def main():
             nxt = [x for x in card.get("next") or [] if x]
             kind = card_kind(card)
             if kind in ("tool", "pick", "write"):
-                miss = [s for s in card.get("slots") or [] if s and s.get("who") == "you" and (A.block_by(T, s.get("from") or "") or {}).get("kind") != "input" and (A.block_by(T, s.get("from") or "") or {}).get("type") != "gate" and not (slot_values(card).get(s["name"]) or "").strip()]
+                miss = [s for s in card.get("slots") or [] if s and s.get("who") == "you" and (A.block_by(T, s.get("from") or "") or {}).get("kind") != "input" and (A.block_by(T, s.get("from") or "") or {}).get("type") != "gate" and not (slot_values(card).get(s["name"]) or "").strip() and ("%s|%s" % (card["id"], s["name"])) not in (S.get("skipped") or [])]
                 if miss:
                     names = [s["name"] for s in miss]
+                    asked = all(isinstance(s.get("ask"), str) and s["ask"].strip() for s in miss)   # every field has its own question: the line says so without the slot names
                     # a field: the slot's name, the question the card asks for it (ask, when the card has one) and its cap (a cap only cuts what goes to the model, so a tool step's field has none)
-                    wait_here(card, "fill", {}, "This step needs you to fill in: %s." % ", ".join(names), [],
-                              {"fields": [{"name": s["name"], "cap": s.get("cap") if kind != "tool" else None, **({"ask": str(s["ask"]).strip()[:300]} if isinstance(s.get("ask"), str) and s["ask"].strip() else {})} for s in miss]}); return 0
+                    wait_here(card, "fill", {}, "This step needs a few answers from you." if asked else "This step needs you to fill in: %s." % ", ".join(names), [],
+                              {"fields": [{"name": s["name"], "cap": s.get("cap") if kind != "tool" else None, **({"ask": str(s["ask"]).strip()[:300]} if isinstance(s.get("ask"), str) and s["ask"].strip() else {}), **({"optional": True} if s.get("optional") is True else {})} for s in miss]}); return 0
             if kind == "path":
                 to = go(card, 0)
                 event(card, "path", "", nxt=A.next_label(T, nxt[0])); wire_say(card, nxt[0]); S["at"] = to; continue

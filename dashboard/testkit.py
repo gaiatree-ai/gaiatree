@@ -61,12 +61,24 @@ def test_key(t):
     """what makes a test the same as another: its inputs (request and values, or sample and slot overrides) and what it expects"""
     return json.dumps([t.get("request"), t.get("values"), t.get("sample"), t.get("slots"), t.get("expect")], sort_keys=True, ensure_ascii=False)
 
+def fixed_input_only(info):
+    """a card that is given no request and no slot the user or an earlier step fills: its input cannot vary, so one test covers it"""
+    return info["given"]["request"] is None and not any(s["from"] != "fixed" for s in info["given"]["slots"])
+
+def min_tests(info):
+    """how many current tests a card needs: MIN_TESTS, or one for a card whose input cannot vary"""
+    return 1 if fixed_input_only(info) else MIN_TESTS
+
 def effective_key(info, t):
-    """what a test really gives the model: the request (only when the card is given it) and the values of the slots that are not fixed (a fixed slot always sends its own text).
+    """what a test really gives the model: the request (only when the card is given it) and the values of the slots that are not fixed (a fixed slot always sends its own text),
+    each cut to its cap the way the runner cuts it before a card goes to the model (values that differ only past the cap are one input).
     The expectation does not count. A card that is given nothing that can change has one possible input, so its tests are told apart as a whole."""
-    names = sorted(s["name"] for s in info["given"]["slots"] if s["from"] != "fixed"); vals = t.get("values") if isinstance(t.get("values"), dict) else {}
-    if info["given"]["request"] is None and not names: return test_key(t)
-    return json.dumps([str(t.get("request") or "").strip() if info["given"]["request"] is not None else None, [str(vals.get(n) or "").strip() for n in names]], ensure_ascii=False)
+    sl = sorted((s for s in info["given"]["slots"] if s["from"] != "fixed"), key=lambda s: s["name"]); vals = t.get("values") if isinstance(t.get("values"), dict) else {}
+    if info["given"]["request"] is None and not sl: return test_key(t)
+    lines = info.get("kind") == LINE
+    def cut(v, cap, ln=False): return A.cap_text(v, cap, lines=ln)[0] if cap else v
+    return json.dumps([cut(str(t.get("request") or "").strip(), info["given"]["request"].get("cap")) if info["given"]["request"] is not None else None,
+                       [cut(str(vals.get(s["name"]) or "").strip(), s.get("cap"), lines) for s in sl]], ensure_ascii=False)
 
 def targets(T, saved=None):
     """one interface per written LLM card, plus interface_hash, how many current tests it has and needs_tests (no current tests, or fewer than MIN_TESTS).
@@ -83,7 +95,7 @@ def targets(T, saved=None):
     for b in T["blocks"]:
         if R.card_kind(b) not in ("pick", "write") or not A.is_written(b): continue
         i = interface(T, b); h = ihash(i); n = have.get(b["id"], {}).get(h, 0)
-        out.append(dict(i, interface_hash=h, tests_now=n, needs_tests=n < MIN_TESTS))
+        out.append(dict(i, interface_hash=h, tests_now=n, needs_tests=n < min_tests(i), min_tests=min_tests(i)))
     return out
 
 # ---------- tool steps: the interface the test writer sees, program-made smoke tests, the sandbox a tool test runs in, and judging
@@ -351,7 +363,7 @@ def judge_tool(card, test, res, S, initial=None):
     """res: what the child process wrote. initial: the work folder before the tool ran (work_snapshot), when the sample put saved files there.
     -> (passed, reason, answer text). The fixed rules; nothing is asked of a model. creates and creates_nothing judge only what the tool made or changed."""
     sts, anything = statuses_of(card); ex = test["expect"]; blocks = res.get("blocks") or []; r = res.get("raised")
-    files = _work_files(S); new = made_or_changed(S, initial) if initial else set(files)
+    files = _work_files(S); new = made_or_changed(S, initial) if initial else set(files); gone = {rel for rel in (initial or {}) if rel not in files}   # gone: saved work files the tool deleted
     if res.get("timeout"): return False, "the tool did not finish within %d seconds and was stopped" % TOOL_SECONDS, "(no answer: stopped after %d seconds)" % TOOL_SECONDS
     note = ("; the guard blocked: " + "; ".join(_clip(b, 120) for b in blocks)) if blocks else ""
     if r:
@@ -365,7 +377,7 @@ def judge_tool(card, test, res, S, initial=None):
     if vals: shown += "; gives " + ", ".join("%s=%s" % (k, json.dumps(_clip(v, 80), ensure_ascii=False)) for k, v in list(vals.items())[:6])
     if not initial:
         if files: shown += "; work folder: " + ", ".join(sorted(files)[:8])
-    elif new: shown += "; made or changed in the work folder: " + ", ".join(sorted(new)[:8])
+    elif new or gone: shown += (("; made or changed in the work folder: " + ", ".join(sorted(new)[:8])) if new else "") + (("; deleted from the work folder: " + ", ".join(sorted(gone)[:8])) if gone else "")
     else: shown += "; the work folder holds only the files it started with"
     shown += note
     if test.get("smoke"):
@@ -394,6 +406,7 @@ def judge_tool(card, test, res, S, initial=None):
         with open(wp, "rb") as fh: text = SK.bytes_text(wp, fh.read(16 * 1024 * 1024)).lower()
         for sub in lst(subs):
             if sub.lower() not in text: why.append("%s is missing %s" % (p, json.dumps(sub)))
+    if ex.get("creates_nothing") and gone: why.append("it deleted files that were in the work folder when it started: " + ", ".join(sorted(gone)[:6]))
     if ex.get("creates_nothing") and new: why.append(("it made or changed files in the work folder: " if initial else "it created files in the work folder: ") + ", ".join(sorted(new)[:6]))
     return not why, "; ".join(why), shown
 
@@ -586,7 +599,9 @@ def dest_ids(T, card_id):
 def validate(infos, tests, unsure, T=None):
     """-> (clean tests, clean unsure, list of plain problems); nothing is saved when there is a problem"""
     errs, out = [], []
-    if not isinstance(tests, list) or not tests: return None, None, ["Give a list of tests."]
+    if tests is None: tests = []
+    if not isinstance(tests, list) or (not tests and not (isinstance(unsure, list) and unsure)): return None, None, ["Give a list of tests."]   # a call of notes alone is fine
+    noted = {str(u.get("card") or "") for u in unsure or [] if isinstance(u, dict) and str(u.get("reason") or u.get("why") or u.get("note") or "").strip()}   # cards the writer could not decide: their tests may fall short of the minimum
     for n, t in enumerate(tests, 1):
         tag = "Test %d" % n
         if not isinstance(t, dict): errs.append(tag + " is not an object."); continue
@@ -642,7 +657,7 @@ def validate(infos, tests, unsure, T=None):
             if n < TOOL_MIN and not errs: errs.append("The tool step %s has only %d test%s in this call. Every tool step needs at least %d (different cases, not copies). Send the whole list again." % (cid, n, "" if n == 1 else "s", TOOL_MIN))
             elif infos[cid]["samples"] and not any(t.get("sample") for t in out if t["card"] == cid) and not errs:
                 errs.append("The tool step %s has samples (%s) but no test uses one. At least one test must set sample. Send the whole list again." % (cid, ", ".join(x["name"] for x in infos[cid]["samples"])))
-        elif n < MIN_TESTS and not errs: errs.append("The card %s has only %d test%s in this call. Every card needs at least %d (different requests or slot values, not copies and not the same input with another expectation). Send the whole list again." % (cid, n, "" if n == 1 else "s", MIN_TESTS))
+        elif n < min_tests(infos[cid]) and cid not in noted and not errs: errs.append("The card %s has only %d test%s in this call. Every card needs at least %d (different requests or slot values, not copies and not the same input with another expectation). Send the whole list again." % (cid, n, "" if n == 1 else "s", MIN_TESTS))
     un = []
     for u in unsure or []:
         if isinstance(u, str) and u.strip(): un.append({"card": "", "reason": u.strip()})
@@ -651,6 +666,7 @@ def validate(infos, tests, unsure, T=None):
         else: errs.append("An unsure note needs a reason.")
     return out, un, errs
 
+SAVED_NOTES = {}   # tests folder -> the cards that got an unsure note in each save that worked (same order as SAVES)
 SAVES = {}   # tests folder -> one {card: tests saved} per save that worked, in order: the loop reads what a pass saved from the part after its mark
 
 def save_batch(td, infos, tests, unsure, T=None):
@@ -683,7 +699,7 @@ def save_batch(td, infos, tests, unsure, T=None):
         write_json(os.path.join(td, "disputes.json"), d)
     per = {}
     for t in clean: per[t["card"]] = per.get(t["card"], 0) + 1
-    SAVES.setdefault(td, []).append(dict(per))
+    SAVES.setdefault(td, []).append(dict(per)); SAVED_NOTES.setdefault(td, []).append({u["card"] for u in un if u["card"]})
     return {"saved": len(clean), "per_card": per, "unsure": len(un)}, []
 
 # ---------- disputes
@@ -798,7 +814,7 @@ def view(td, T, cfg=None, jd=None, tool_names=None):
     notes = [dict(u, id=note_id(u), card_name=(names.get(u.get("card")) or (A.block_by(T, u.get("card") or "") or {}).get("label") or ("a card that is gone" if u.get("card") else "")), settled=bool(u.get("settled")))
              for u in saved["unsure"] if isinstance(u, dict)]
     return {"tests": rows, "unsure": notes, "totals": tot, "last_run": last, "needs_tests": [i["id"] for i in infos.values() if i["needs_tests"]],
-            "cards": [{"id": i["id"], "name": i["name"]} for i in llm.values()],
+            "cards": [{"id": i["id"], "name": i["name"], "min_tests": i["min_tests"]} for i in llm.values()],
             "tool_cards": [{"id": i["id"], "name": i["name"], "samples": len(i["samples"]), "uses_sample": i["uses_sample"]} for i in tool.values()],
             "tests_now": {i["id"]: i["tests_now"] for i in infos.values()}}
 
@@ -822,7 +838,8 @@ def validity(td, T, cfg=None, jd=None, tool_names=None, problems=None):
     unw = unwritten(T, tool_names) if jd else []
     if not cards and not tcards and not unw: return {"state": "nothing_to_test", "label": "Nothing to validate yet: no card for the local model is written and no tool step is written.", "reasons": [], "counts": {"cards": 0, "tests": 0}, "gaps": []}
     names = {c["id"]: c["name"] for c in cards}; now = v["tests_now"]
-    none = [names[c] for c in names if now.get(c, 0) == 0]; few = [names[c] for c in names if 0 < now.get(c, 0) < MIN_TESTS]
+    need = {c["id"]: c.get("min_tests", MIN_TESTS) for c in cards}
+    none = [names[c] + (" (its input cannot change, so one test is enough)" if need[c] == 1 else "") for c in names if now.get(c, 0) == 0]; few = [names[c] for c in names if 0 < now.get(c, 0) < need[c]]
     t_none = [c["name"] for c in tcards if now.get(c["id"], 0) == 0]; t_few = [c["name"] for c in tcards if 0 < now.get(c["id"], 0) < TOOL_MIN]
     t_nosample = [c["name"] for c in tcards if c["samples"] and not c["uses_sample"] and now.get(c["id"], 0) >= TOOL_MIN]
     gaps = [c["name"] for c in tcards if not c["samples"]]
