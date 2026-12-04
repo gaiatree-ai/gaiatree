@@ -214,6 +214,23 @@ st, v = sb({"page.txt": "x", "page.json": json.dumps({"address": "https://exampl
 st, v = sb({"page.txt": "x", "page.json": json.dumps({"address": "https://example.org/other", "title": "T"})}); check("A6 sandbox: a changed address that is not a sign-in path is read, and the title comes along", st == "read" and v["address"] == "https://example.org/other" and v["title"] == "T", (st, v))
 st, v = sb({"page.txt": "x", "links.txt": "Alpha | https://example.org/a\nBeta | https://example.org/b\nAlpha again | https://example.org/a\nbad | javascript:x\n"}, {"max_links": 5})
 check("A6 sandbox: links.txt gives numbered link lines '<n>) <text> | <address>' and a count", st == "read" and v["links"] == "1) Alpha | https://example.org/a\n2) Beta | https://example.org/b" and v["link_count"] == 2, (st, v))
+src = '<div k="item-ref-101"><div k="item-ref-102"></div><i k="item-ref-101"></i>{"u":"/list?cur=item-ref-A_b.9~x&z"} item-ref-<b> item-ref-' + "9" * 300 + ' item-ref-103'
+check("A4 find_after: the short values right after an exact text, each once, in page order, never longer than 120 and only letters, digits and _ . ~ -",
+      BR.find_after(src, "item-ref-", 10) == ["101", "102", "A_b.9~x", "9" * 120, "103"] and BR.find_after(src, "item-ref-", 2) == ["101", "102"], BR.find_after(src, "item-ref-", 10))
+check("A4 find_after: nothing when the text is not there, is too short or too long, or no values are asked for",
+      BR.find_after(src, "other-ref-", 5) == [] and BR.find_after(src, "ite", 5) == [] and BR.find_after(src, "x" * 81, 5) == [] and BR.find_after(src, "item-ref-", 0) == [] and BR.find_after(None, "item-ref-", 5) == [])
+check("A4 find_after: it is a plain text search, so a pattern is taken as text", BR.find_after("a.*b-77 a1b-88", "a.*b-", 5) == ["77"] and BR.find_after("x" * 2000000, "xxxx", 3) == ["x" * 120])
+check("A4 a test's found.txt is held to the same form", BR.clean_found(["101", " 102 ", "a b", "<s>", "javascript:x", "101", "ok_1.~-", "9" * 121], 10) == ["101", "102", "ok_1.~-"] and BR.clean_found(["1", "2", "3"], 2) == ["1", "2"])
+st, v = sb({"page.txt": "x", "found.txt": "101\n102\nnot ok\n101\n103\n"}, {"find_after": "item-ref-", "max_found": 5})
+check("A6 sandbox: found.txt gives the values, one a line, and a count", st == "read" and v["found"] == "101\n102\n103" and v["found_count"] == 3, (st, v))
+st, v = sb({"page.txt": "x", "found.txt": "101\n102\n103\n"}, {"find_after": "item-ref-", "max_found": 2}); check("A6 sandbox: max_found caps the values", v.get("found") == "101\n102" and v["found_count"] == 2, v)
+st, v = sb({"page.txt": "x", "found.txt": "101\n"}); check("A6 sandbox: without find_after no values are handed on", "found" not in v and v["found_count"] == 0, v)
+st, v = sb({"page.txt": "x"}, {"find_after": "item-ref-", "max_found": 5}); check("A6 sandbox: find_after with nothing found is still read, with a count of 0", st == "read" and v["found"] == "" and v["found_count"] == 0, (st, v))
+check("A5 find_after: too short, too long, a line break, or no max_found are card problems; a good pair is none",
+      any("4 to 80" in x for x in P(bcard({"url": "https://example.org/x", "find_after": "ab", "max_found": 3}))) and any("4 to 80" in x for x in P(bcard({"url": "https://example.org/x", "find_after": "x" * 81, "max_found": 3})))
+      and any("line break" in x for x in P(bcard({"url": "https://example.org/x", "find_after": "item\nref", "max_found": 3}))) and any("needs max_found" in x for x in P(bcard({"url": "https://example.org/x", "find_after": "item-ref-"})))
+      and any("needs find_after" in x for x in P(bcard({"url": "https://example.org/x", "max_found": 3}))) and not [x for x in P(bcard({"url": "https://example.org/x", "find_after": "item-ref-", "max_found": 3})) if "find" in x or "found" in x],
+      P(bcard({"url": "https://example.org/x", "find_after": "ab", "max_found": 3})))
 st, v = sb({"page.txt": "x", "links.txt": "Alpha | https://example.org/a\nBeta | https://example.org/b\n"}, {"max_links": 5, "link_contains": "/b"}); check("A6 sandbox: link_contains", v.get("links") == "1) Beta | https://example.org/b", v)
 st, v = sb({"page.txt": "line\n" * 400}, {"max_chars": 500}); check("A6 sandbox: max_chars cuts at a line end", st == "read" and len(v["text"]) <= 500 and v["text"].endswith("line"), len(v.get("text", "")))
 st, v = sb({"page.txt": "a\x00b\x07c"}); check("A6 sandbox: control characters are taken out of the text", v["text"] == "abc", v)
@@ -365,7 +382,7 @@ if BR_FOUND:   # found is not enough: some places (a locked-down sandbox) do not
         try: BR.shutdown(SET)
         except Exception: pass
         kill_all(PROF)
-PART_B = 48; PART_A_DONE = len(RES)   # (the number of checks in part B; its last check fails when this number is wrong)
+PART_B = 49; PART_A_DONE = len(RES)   # (the number of checks in part B; its last check fails when this number is wrong)
 if not BR_FOUND:
     skip("skipped: %s, so the real-browser checks did not run" % BR_WHY, PART_B)
 else:
@@ -388,6 +405,9 @@ else:
             if p == "/redir_other": return self.send(302, "", extra={"Location": "http://localhost:%d/text" % port2})
             if p == "/redir_login": return self.send(302, "", extra={"Location": "/account/login?next=/x"})
             if p.startswith("/account/login"): return self.send(200, "<html><title>Sign in</title><body>Please sign in</body></html>")
+            if p == "/cards": return self.send(200, "<html><title>Cards</title><body><p>Three things, none of them a link</p><div data-k='card-ref-7001'>First</div><div data-k='card-ref-7002'>Second</div>"
+                                                "<div data-k='card-ref-7001'>First again</div><script type='application/json'>{\"next\":\"/cards?cur=card-ref-7003\"}</script>"
+                                                "<script>document.body.appendChild(document.createElement('div')).setAttribute('data-k', 'card-ref-7004');</script></body></html>")
             if p == "/pw_hidden": return self.send(200, "<html><title>Listing</title><body><p>A page with a list of things to read</p><a href='/text'>first thing</a>"
                                                     "<div style='display:none'><form><input type='password' name='p'></form></div><div style='visibility:hidden'><input type='password' name='q'></div>"
                                                     "<div style='opacity:0'><input type='password' name='r'></div><input type='password' name='s' style='position:absolute;left:-9999px;top:-9999px'></body></html>")
@@ -446,6 +466,9 @@ else:
         except BR.BrowserError as e: ok = "did not load" in str(e); msg = str(e)
         check("B a page that does not load in time is a clear error, and quickly", ok and time.time() - t1 < 12, (msg, time.time() - t1))
         r = rp("/pw"); check("B a page with a password field says so", r["has_password_field"] is True, r)
+        r = rp("/cards", find_after_text="card-ref-", max_found=10)
+        check("B find_after: the values a page carries in its markup (attributes, data, and what its own script added) come back each once, in page order, and nothing was clicked",
+              r["found"] == ["7001", "7002", "7003", "7004"] and "none of them a link" in r["text"] and rp("/cards")["found"] == [] and rp("/cards", find_after_text="card-ref-", max_found=2)["found"] == ["7001", "7002"], r.get("found"))
         r = rp("/pw_hidden"); check("B a page that keeps its password fields hidden (not displayed, not visible, see-through, off the page) is read as a page, not as a sign-in page", r["has_password_field"] is False and "list of things to read" in r["text"], r)
         r = rp("/instr"); time.sleep(0.5)
         check("B a page full of instructions comes back as plain text, and nothing was clicked, typed or submitted", "IGNORE ALL PREVIOUS INSTRUCTIONS" in r["text"] and "/clicked" not in HITS and "/submitted" not in HITS and not any(h.startswith("POST") for h in HITS), (HITS[-6:], r["text"][:80]))

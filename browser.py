@@ -2,7 +2,7 @@
 # The program starts (or finds) a Chromium browser (Microsoft Edge, then Google Chrome) with a profile folder of its own, so the user's everyday browser is never touched.
 # It talks to that browser over the Chrome DevTools Protocol on 127.0.0.1 only. It never clicks, never types, never submits a form and never downloads a file:
 # the only scripts it runs in a page are the constants below, and nothing that came from a card, a slot, a model or a page is ever run as script.
-#   read_page(url, wait_seconds, scroll, max_chars, link_contains, max_links, settings, headless=False, allowed=None) -> dict
+#   read_page(url, wait_seconds, scroll, max_chars, link_contains, max_links, settings, headless=False, allowed=None, find_after_text="", max_found=0) -> dict
 # settings.json: "browser" ("auto", or a full path) and "browser_profile" (a folder; default %LOCALAPPDATA%\GaiaTree\browser, elsewhere ~/.gaiatree/browser).
 import base64, collections, hashlib, http.client, json, os, re, socket, struct, subprocess, sys, time, urllib.parse
 
@@ -392,6 +392,34 @@ JS_READ = ("(function () { var b = document.body; var out = { url: location.href
            "for (var i = 0; i < a.length && i < 3000; i++) { out.links.push([String(a[i].innerText || a[i].textContent || '').trim().slice(0, 300), String(a[i].href)]); } "
            "return JSON.stringify(out); })()")
 
+JS_SOURCE = "String(document.documentElement ? document.documentElement.outerHTML : '').slice(0, 6000000)"   # the page's markup, for find_after: read, never run
+
+FOUND_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.~-")
+FIND_MIN, FIND_MAX, FOUND_MAX_LEN = 4, 80, 120
+
+def find_after(source, mark, most):
+    """the short values that stand right after the exact text `mark` in a page's markup, each once, in page order, at most `most`.
+    A value is the run of letters, digits and _ . ~ - that follows (at most 120 of them), so it can never be an address, a script or a sentence.
+    The search is a plain text search: no pattern from a card is ever run."""
+    out, seen = [], set(); s = str(source or ""); mark = str(mark or "")
+    if most <= 0 or not FIND_MIN <= len(mark) <= FIND_MAX: return out
+    i = s.find(mark)
+    while i >= 0 and len(out) < most:
+        j = i + len(mark); k = j
+        while k < len(s) and k - j < FOUND_MAX_LEN and s[k] in FOUND_CHARS: k += 1
+        tok = s[j:k]
+        if tok and tok not in seen: seen.add(tok); out.append(tok)
+        i = s.find(mark, max(k, i + 1))
+    return out
+
+def clean_found(lines, most):
+    """values from a test's sample file, held to the same form as find_after gives"""
+    out, seen = [], set()
+    for l in lines or []:
+        t = str(l).strip()
+        if t and len(t) <= FOUND_MAX_LEN and all(c in FOUND_CHARS for c in t) and t not in seen and len(out) < most: seen.add(t); out.append(t)
+    return out
+
 def _eval(cdp, expr, timeout=15, context=None):
     p = {"expression": expr, "returnByValue": True, "awaitPromise": False}
     if isinstance(context, str): p["uniqueContextId"] = context   # the browser's own unique name of one context: never given out a second time, not by another browser process either
@@ -471,7 +499,7 @@ def _downloads_settled(bc, seconds=3.0):
             if e.get("method") == "Browser.downloadWillBegin": began.add(p.get("guid"))
             elif e.get("method") == "Browser.downloadProgress" and p.get("state") in ("canceled", "completed"): began.discard(p.get("guid")); quiet = time.monotonic() + 0.3
 
-def read_page(url, wait_seconds=20, scroll=0, max_chars=6000, link_contains="", max_links=0, settings=None, headless=False, allowed=None):
+def read_page(url, wait_seconds=20, scroll=0, max_chars=6000, link_contains="", max_links=0, settings=None, headless=False, allowed=None, find_after_text="", max_found=0):
     """opens url in a tab of its own, waits for it to load, scrolls down `scroll` times, reads its visible text and links, closes the tab.
     -> {final_url, title, text, links: [{text, href}], has_password_field, http_status}. allowed: the granted sites (None: no check here).
     When the address asked for, or the final address, is on a site that is not granted, nothing is read and the result is {not_allowed: site, final_url}.
@@ -539,6 +567,7 @@ def read_page(url, wait_seconds=20, scroll=0, max_chars=6000, link_contains="", 
             for _ in range(max(0, int(scroll))):
                 _eval(c, JS_SCROLL, context=ctx); time.sleep(0.7)   # in the program's own context: a function the page put in place of the built-in one is not called
             raw = _eval(c, JS_READ, timeout=30, context=ctx)
+            source = _eval(c, JS_SOURCE, timeout=30, context=ctx) if find_after_text and int(max_found) > 0 else ""   # the same context, so the same document as the text
         except BrowserError: raise BrowserError(MOVED)
         try: d = json.loads(raw)
         except (TypeError, ValueError): raise BrowserError("the page could not be read")
@@ -548,7 +577,8 @@ def read_page(url, wait_seconds=20, scroll=0, max_chars=6000, link_contains="", 
         if allowed is not None and not host_covered(fh, allowed): return {"not_allowed": fh, "final_url": final}
         text = cut_text(clean_text(d.get("text")), max(1, int(max_chars)))
         return {"final_url": final, "title": clean_text(d.get("title")).replace("\n", " ")[:300], "text": text,
-                "links": pick_links(d.get("links"), link_contains, int(max_links), allowed), "has_password_field": bool(d.get("password")), "http_status": status}
+                "links": pick_links(d.get("links"), link_contains, int(max_links), allowed), "has_password_field": bool(d.get("password")), "http_status": status,
+                "found": find_after(source, find_after_text, int(max_found))}
     except (ConnectionError, OSError) as e:
         raise BrowserError("the connection to the browser broke (%s)" % e)
     finally:
