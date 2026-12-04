@@ -1,0 +1,182 @@
+# Puts a card's text together from the card's own parts, its connections and its slots. Same rules as the page.
+# No wording of its own: every word comes from the tree file. Only option letters, " - " and ":" are added.
+import json, sys
+
+NL = "\n"
+L = "abcdefghijklmnopqrstuvwxyz"
+
+def block_by(T, i):
+    for b in T["blocks"]:
+        if b["id"] == i: return b
+    return None
+
+def pkg_by(T, i):
+    for p in T.get("packages") or []:
+        if p.get("id") == i: return p
+    return None
+
+def next_label(T, n):
+    b = block_by(T, n["to"])
+    return b["label"] if b else ("Finish" if n["to"] == "@end" else "Stop and ask you")
+
+def input_for(T, card):
+    for b in T["blocks"]:
+        if b.get("kind") == "input" and any(n and n.get("to") == card["id"] for n in b.get("next") or []): return b
+    return None
+
+def path_of(T, card):
+    if not card.get("skill") or card.get("kind") == "path": return None
+    for b in T["blocks"]:
+        if b.get("kind") == "path" and b.get("skill") == card["skill"]: return b
+    return None
+
+def addons(T, card):
+    ids = list(card.get("attach") or [])
+    pc = path_of(T, card)
+    for i in (pc.get("attach") or []) if pc else []:
+        if i not in ids: ids.append(i)
+    return [p for p in (pkg_by(T, i) for i in ids) if p]
+
+def is_written(card):
+    return bool(card.get("instruction")) and card.get("kind") not in ("path", "input") and card.get("type") not in ("tool", "gate")
+
+def lists_next(card):
+    return card.get("type") != "write" and card.get("pick") != "data"
+
+def opt_line(T, n, i):
+    t = block_by(T, n["to"])
+    d = n.get("when") or (t.get("playbook") if t and t.get("kind") == "path" else "") or ""
+    return L[i] + ") " + next_label(T, n) + (" - " + d if d else "")
+
+def parts(T, card):
+    """Fixed parts of a written card, in the order they are sent."""
+    out = []
+    rules = [r for r in card.get("rules") or [] if r and r.strip()]
+    if rules: out.append({"key": "rules", "label": "Rules for the LLM", "text": NL.join(rules)})
+    out.append({"key": "instruction", "label": "This card's instruction", "text": card["label"] + NL + card["instruction"]})
+    for p in addons(T, card):
+        if p.get("text"): out.append({"key": "addon", "label": p["name"] + " (add-on)", "text": p["name"] + ":" + NL + p["text"]})
+    nxt = [n for n in card.get("next") or [] if n]
+    if lists_next(card):
+        for i, n in enumerate(nxt): out.append({"key": "option", "label": "Next steps, one line each", "text": opt_line(T, n, i)})
+    d = card.get("done") or {}
+    if d.get("on") and d.get("now"): out.append({"key": "done", "label": "Done-list", "text": d["now"], "cap": d.get("cap", 60)})
+    if card.get("answer"):
+        ls = [L[i] for i in range(len(nxt))]
+        letters = ls[0] if len(ls) == 1 else ", ".join(ls[:-1]) + " or " + ls[-1] if ls else ""
+        out.append({"key": "answer", "label": "How to answer", "text": card["answer"].replace("{letters}", letters)})
+    return out
+
+def system_text(T, card):
+    groups, opts = [], []
+    for p in parts(T, card):
+        if p["key"] == "option": opts.append(p["text"]); continue
+        if opts: groups.append(NL.join(opts)); opts = []
+        groups.append(p["text"])
+    if opts: groups.append(NL.join(opts))
+    return (NL + NL).join(groups)
+
+def sent_slots(card):
+    return [s for s in card.get("slots") or [] if s and s.get("send")]
+
+def user_text(T, card, value=None, values=None):
+    """value: the request text for a card fed by an input card. values: {slot name: text} for slots that are sent."""
+    out = []
+    i = input_for(T, card)
+    if i: out.append((i.get("prefix") or "") + (i.get("value") or "" if value is None else value))
+    for s in sent_slots(card):
+        src = block_by(T, s.get("from") or "")
+        v = (values or {}).get(s["name"])
+        if v is None: v = "{" + s["name"] + (" from " + src["label"] if src else "") + "}"
+        if v == "": continue  # nothing handed on yet (for example no advice so far): the part is left out
+        out.append(s["name"] + ":" + NL + v)
+    return (NL + NL).join(out)
+
+def cap_text(text, cap, lines=False):
+    """Limits text to cap tokens (a slot's or an input card's `cap`), using the same estimate as the sizing: 4 characters to a token.
+    A cap that is missing or 0 sets no limit. lines=True keeps whole lines (a numbered list the model picks from), so no line is cut in half.
+    Returns (text, cut): cut is True when something was left out."""
+    try: cap = int(cap or 0)
+    except (TypeError, ValueError): cap = 0
+    text = text if isinstance(text, str) else str(text)
+    room = cap * 4
+    if cap <= 0 or len(text) <= room: return text, False
+    if lines:
+        out, used = [], 0
+        for ln in text.split(NL):
+            if used + len(ln) + 1 > room and out: break
+            if not out and len(ln) > room:   # an item that cannot be divided and does not fit is an error, never a cut item that could become the chosen value
+                raise ValueError("the first item of the list is %d characters, more than this slot's cap of %d tokens (about %d characters) allows, and an item is never cut in half" % (len(ln), cap, room))
+            out.append(ln); used += len(ln) + 1
+        return NL.join(out), True
+    cut = text[:room]
+    sp = max(cut.rfind(" "), cut.rfind(NL))
+    if sp > room * 0.8: cut = cut[:sp]
+    return cut.rstrip(), True
+
+def answer_room(card):
+    """the tokens left for the answer: the card's answerRoom, else the same default the engine asks with (60 for a card that writes, 8 for one that picks)"""
+    return int(card.get("answerRoom") or (60 if card.get("type") == "write" else 8))
+
+def estimate(T, card):
+    """Token estimate for a written LLM card: {"fixed", "room", "answer", "total"}. None for a card that is not written."""
+    import math
+    if not is_written(card): return None
+    measured = {p.get("text"): p.get("tokens") for p in (T.get("counts") or {}).get("parts") or []}
+    fixed = 0
+    for p in parts(T, card):
+        if p["key"] == "done": continue
+        fixed += measured[p["text"]] if measured.get(p["text"]) is not None else math.ceil(len(p["text"]) / 4)
+    fixed += ((T.get("counts") or {}).get("overhead") or {}).get(card["id"], 0)
+    room = 0
+    inp = input_for(T, card)
+    if inp: room += inp.get("cap") or 0
+    d = card.get("done") or {}
+    if d.get("on"): room += d.get("cap", 60)
+    for s in sent_slots(card):
+        if s.get("cap") is not None: room += s["cap"]
+        elif s.get("who") == "fixed": room += math.ceil(len(s.get("value") or "") / 4)
+    answer = answer_room(card)
+    return {"fixed": fixed, "room": room, "answer": answer, "total": fixed + room + answer}
+
+def size_report(T, card):
+    """Token table for a written LLM card, for the dashboard. None if the card is not written.
+    parts: each fixed part {label, tokens, tag} (tag measured when the part's exact text is in counts.parts, else estimate = ceil(chars/4));
+    room: the parts that change {label, tokens}; answer: room for the answer; fixed, room_total, total (same sums as estimate(),
+    except that a card with no measured overhead gets a default of 20 for the chat markers instead of 0)."""
+    import math
+    if not is_written(card): return None
+    counts = T.get("counts") or {}
+    measured = {p.get("text"): p.get("tokens") for p in counts.get("parts") or []}
+    out, opt, all_known = [], None, True
+    for p in parts(T, card):
+        if p["key"] == "done": continue
+        m = measured.get(p["text"])
+        tk = m if m is not None else math.ceil(len(p["text"]) / 4)
+        if m is None: all_known = False
+        if p["key"] == "option":
+            if opt is None:
+                opt = {"label": p["label"], "tokens": 0, "tag": "measured"}; out.append(opt)
+            opt["tokens"] += tk
+            if m is None: opt["tag"] = "estimate"
+            continue
+        out.append({"label": p["label"], "tokens": tk, "tag": "measured" if m is not None else "estimate"})
+    oh = (counts.get("overhead") or {}).get(card["id"])
+    out.append({"label": "Chat markers and blank lines", "tokens": oh if oh is not None else 20, "tag": "measured" if (oh is not None and all_known) else "estimate"})
+    room = []
+    inp = input_for(T, card)
+    if inp: room.append({"label": (inp.get("label") or "Input") + " (room for the request)", "tokens": inp.get("cap") or 0})
+    d = card.get("done") or {}
+    if d.get("on"): room.append({"label": "Done-list", "tokens": d.get("cap", 60)})
+    for s in sent_slots(card):
+        if s.get("cap") is not None: room.append({"label": s["name"], "tokens": s["cap"]})
+        elif s.get("who") == "fixed": room.append({"label": s["name"] + " (fixed text)", "tokens": math.ceil(len(s.get("value") or "") / 4)})
+        else: room.append({"label": s["name"] + " (no room set)", "tokens": 0})
+    answer = answer_room(card)
+    fixed = sum(x["tokens"] for x in out); room_total = sum(x["tokens"] for x in room)
+    return {"parts": out, "room": room, "answer": answer, "fixed": fixed, "room_total": room_total, "total": fixed + room_total + answer}
+
+if __name__ == "__main__":
+    T = json.load(open(sys.argv[1], encoding="utf-8"))
+    c = block_by(T, sys.argv[2] if len(sys.argv) > 2 else T["start"])
+    print(system_text(T, c)); print(); print(user_text(T, c))

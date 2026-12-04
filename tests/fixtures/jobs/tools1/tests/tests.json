@@ -1,0 +1,205 @@
+{
+ "tests": [
+  {
+   "sample": "normal case",
+   "slots": {
+    "Order sheet": "{samples}/orders_normal.xlsx",
+    "Work folder": "{work}"
+   },
+   "expect": {
+    "status": "ok",
+    "gives_includes": {
+     "Count": "3"
+    }
+   },
+   "card": "t_read",
+   "kind": "tool",
+   "name": "three orders",
+   "why": "Normal sheet gives ok and count 3",
+   "id": "t-read-three-orders",
+   "hash": "a176ab918d72",
+   "saved": "2026-12-04T02:14:32"
+  },
+  {
+   "sample": "header only",
+   "slots": {
+    "Order sheet": "{samples}/orders_header_only.xlsx",
+    "Work folder": "{work}"
+   },
+   "expect": {
+    "status": "empty",
+    "creates_nothing": true
+   },
+   "card": "t_read",
+   "kind": "tool",
+   "name": "header only is empty",
+   "why": "No orders under header gives empty",
+   "id": "t-read-header-only-is-empty",
+   "hash": "a176ab918d72",
+   "saved": "2026-12-04T02:14:32"
+  },
+  {
+   "sample": null,
+   "slots": {
+    "Order sheet": "{samples}/does_not_exist.xlsx",
+    "Work folder": "{work}"
+   },
+   "expect": {
+    "status": "no_file",
+    "creates_nothing": true
+   },
+   "card": "t_read",
+   "kind": "tool",
+   "name": "missing file",
+   "why": "A path that does not exist gives no_file",
+   "id": "t-read-missing-file",
+   "hash": "a176ab918d72",
+   "saved": "2026-12-04T02:14:32"
+  },
+  {
+   "sample": null,
+   "slots": {
+    "Order sheet": "",
+    "Work folder": "{work}"
+   },
+   "expect": {
+    "status": "no_file",
+    "creates_nothing": true
+   },
+   "card": "t_read",
+   "kind": "tool",
+   "name": "empty path",
+   "why": "Empty sheet path is treated as no file",
+   "id": "t-read-empty-path",
+   "hash": "a176ab918d72",
+   "saved": "2026-12-04T02:14:32"
+  },
+  {
+   "sample": "normal case",
+   "slots": {
+    "Order sheet": "{samples}/orders_normal.xlsx",
+    "Work folder": "{work}"
+   },
+   "expect": {
+    "status": "ok",
+    "gives_includes": {
+     "Summary": "3"
+    }
+   },
+   "card": "t_read",
+   "kind": "tool",
+   "name": "normal sheet, summary names count",
+   "why": "Summary should mention the orders found",
+   "id": "t-read-normal-sheet-summary-names-count",
+   "hash": "a176ab918d72",
+   "saved": "2026-12-04T02:14:32"
+  },
+  {
+   "sample": "header only",
+   "slots": {
+    "Order sheet": "{samples}/orders_header_only.xlsx",
+    "Work folder": "{work}"
+   },
+   "expect": {
+    "status": "empty",
+    "gives_excludes": {
+     "Count": "4"
+    }
+   },
+   "card": "t_read",
+   "kind": "tool",
+   "name": "header-only not counted as order",
+   "why": "Header row must not be counted",
+   "id": "t-read-header-only-not-counted-as-order",
+   "hash": "a176ab918d72",
+   "saved": "2026-12-04T02:14:32"
+  },
+  {
+   "sample": "normal case",
+   "slots": {
+    "Customer name": "Anna Test",
+    "Work folder": "{work}"
+   },
+   "expect": {
+    "status": "ok",
+    "gives_includes": {
+     "Label": "Anna Test"
+    }
+   },
+   "card": "t_label",
+   "kind": "tool",
+   "name": "plain name",
+   "why": "A normal name gives ok and a label with the name",
+   "id": "t-label-plain-name",
+   "hash": "87e9802ee143",
+   "saved": "2026-12-04T02:14:32"
+  },
+  {
+   "sample": "blank name",
+   "slots": {
+    "Customer name": "   ",
+    "Work folder": "{work}"
+   },
+   "expect": {
+    "status": "no_name",
+    "creates_nothing": true
+   },
+   "card": "t_label",
+   "kind": "tool",
+   "name": "blank name",
+   "why": "Spaces only gives no_name and writes nothing",
+   "id": "t-label-blank-name",
+   "hash": "87e9802ee143",
+   "saved": "2026-12-04T02:14:32"
+  },
+  {
+   "sample": null,
+   "slots": {
+    "Customer name": "",
+    "Work folder": "{work}"
+   },
+   "expect": {
+    "status": "no_name",
+    "creates_nothing": true
+   },
+   "card": "t_label",
+   "kind": "tool",
+   "name": "empty name",
+   "why": "Empty name gives no_name and writes nothing",
+   "id": "t-label-empty-name",
+   "hash": "87e9802ee143",
+   "saved": "2026-12-04T02:14:32"
+  },
+  {
+   "sample": null,
+   "slots": {
+    "Customer name": "Abcdefghij Klmnopqrs",
+    "Work folder": "{work}"
+   },
+   "expect": {
+    "status": "ok",
+    "gives_includes": {
+     "Label": "Abcdefghij Klmnopqrs"
+    }
+   },
+   "card": "t_label",
+   "kind": "tool",
+   "name": "name at size limit",
+   "why": "A 20-character name still works",
+   "id": "t-label-name-at-size-limit",
+   "hash": "87e9802ee143",
+   "saved": "2026-12-04T02:14:32"
+  }
+ ],
+ "unsure": [
+  {
+   "card": "t_label",
+   "reason": "The description does not give the label file's name or path, so I could not check `creates` or `file_includes`."
+  },
+  {
+   "card": "t_read",
+   "reason": "The description does not say what Summary says or if the tool writes any file, so I only checked Count and a number in Summary."
+  }
+ ],
+ "saved": "2026-12-04T02:14:32"
+}

@@ -1,0 +1,29 @@
+# Security
+
+## Reporting a problem privately
+
+Please do not open a public issue for a security problem. Use GitHub's private vulnerability reporting: on this repository, open the Security tab and choose "Report a vulnerability". Include what you found, the steps to reproduce it, and the version or commit.
+
+We will acknowledge a report as soon as we can and keep you updated until it is fixed. GaiaTree is alpha software maintained by a small team, so please be patient.
+
+## In scope
+
+- The engine (the runner, the done-list and the step checks).
+- The dashboard (the local web page and its server).
+- The install script.
+
+Examples: a way to make a step run without the user's yes, a way to run a finished step twice, a way to reach files outside a job's folder, or a way to make the dashboard reachable from another machine.
+
+## Out of scope
+
+- Problems in the local model itself, in Ollama, in Lemonade or in Claude Code (report those to their own projects).
+- Attacks that need an attacker who already controls the user's PC.
+
+## Design rules that keep users safe
+
+1. The builder is told that every step that would send, post, buy or change something outside the PC must come after a stop that asks first. That is an instruction to the builder, and the program only warns (in the job check) about a one-time tool with no stop before it; it does not force one. What the program does enforce: tools built for a job are blocked from using the network, starting a program, changing the Windows registry, reading a network share (written as \\server\share, opened as a file or listed as a folder) or writing outside the job's work folder (and folders the user grants; a database attached to another database counts as a write) unless the user grants it for that job, and a stop's answer is tied to that stop. This guard stops mistakes in honestly written tools; it is not a sandbox against hostile code (a tool can read any file, a share mapped to a drive letter looks like a local folder, a tool that reaches Python's low-level sqlite module directly is not covered, and code that sets out to get around the guard can), so read a job's `tools.py` before running a job you did not build.
+2. No open add-on store at launch. Cards and trees come from the user's own Claude Code build or from reviewed code in this repository.
+3. Local model calls go to the address in `settings.json`, which is this computer by default (the setup script can be given another address with `-ModelHost`, and then every card's text is sent there). The dashboard listens on 127.0.0.1 only.
+4. Claude is used only to build and repair. A run uses its saved copy of the tree and tools and never calls Claude. A job can be run before it is validated; the page says which state it is in.
+5. A step marked one-time is recorded in a ledger kept by the program. With `once: "run"` the same input is not run again in the same run (a new run may run it again); with `once: "job"` not in any run of the job. The input is the whole set of the step's slot values. If the program was cut off in the middle of such a step, or the step failed after it started, the run stops and asks whether it was done instead of guessing. Two runs starting together cannot both start the step: the second waits for the first's lock, which the operating system holds and frees when that process ends (never because of the file's age). If it cannot get the lock in 30 seconds, the run stops with a message and the step is not run.
+6. A run uses the cards and tools it started with, kept as a checked copy, and an answer must name the stop it is for, so a yes approves the stop that was shown. A permission the user takes back stops applying when the run continues.

@@ -1,0 +1,166 @@
+{
+ "title": "Order sheet checks (made-up)",
+ "start": "in",
+ "rev": 3,
+ "blocks": [
+  {
+   "id": "in",
+   "label": "Request",
+   "kind": "input",
+   "value": "Check the order sheet and make a label for Ann Lee",
+   "prefix": "Request:\n",
+   "cap": 80,
+   "gives": [
+    "Request"
+   ],
+   "next": [
+    {
+     "to": "t_read"
+    }
+   ],
+   "x": 40,
+   "y": 40
+  },
+  {
+   "id": "t_read",
+   "label": "Read the order sheet",
+   "type": "tool",
+   "playbook": "Count the orders on the order sheet.",
+   "tool": {
+    "name": "read_order_sheet",
+    "does": "Reads the order sheet and counts the orders under its header row."
+   },
+   "slots": [
+    {
+     "name": "Order sheet",
+     "who": "fixed",
+     "send": false,
+     "cap": 20,
+     "value": "D:\\Shop\\orders.xlsx"
+    },
+    {
+     "name": "Work folder",
+     "who": "fixed",
+     "send": false,
+     "cap": 10,
+     "value": "work"
+    }
+   ],
+   "gives": [
+    "Summary",
+    "Count"
+   ],
+   "next": [
+    {
+     "to": "t_label",
+     "when": "ok"
+    },
+    {
+     "to": "@end",
+     "when": "empty"
+    },
+    {
+     "to": "@ask",
+     "when": "no_file"
+    },
+    {
+     "to": "@ask",
+     "when": "anything else"
+    }
+   ],
+   "samples": [
+    {
+     "name": "normal case",
+     "files": [
+      "orders_normal.xlsx"
+     ],
+     "slots": {
+      "Order sheet": "{samples}/orders_normal.xlsx",
+      "Work folder": "{work}"
+     },
+     "note": "A sheet with a header row (Order, Customer, Item, Qty) and three orders under it."
+    },
+    {
+     "name": "header only",
+     "files": [
+      "orders_header_only.xlsx"
+     ],
+     "slots": {
+      "Order sheet": "{samples}/orders_header_only.xlsx",
+      "Work folder": "{work}"
+     },
+     "note": "A sheet with only the header row and no orders."
+    }
+   ],
+   "editedBy": "claude",
+   "x": 430,
+   "y": 40
+  },
+  {
+   "id": "t_label",
+   "label": "Write the label",
+   "type": "tool",
+   "playbook": "Write a shipping label for one customer.",
+   "tool": {
+    "name": "write_label",
+    "does": "Writes a shipping label file for one customer name."
+   },
+   "slots": [
+    {
+     "name": "Customer name",
+     "who": "you",
+     "from": "in",
+     "send": false,
+     "cap": 20
+    },
+    {
+     "name": "Work folder",
+     "who": "fixed",
+     "send": false,
+     "cap": 10,
+     "value": "work"
+    }
+   ],
+   "gives": [
+    "Label"
+   ],
+   "next": [
+    {
+     "to": "@end",
+     "when": "ok"
+    },
+    {
+     "to": "@ask",
+     "when": "no_name"
+    },
+    {
+     "to": "@ask",
+     "when": "anything else"
+    }
+   ],
+   "samples": [
+    {
+     "name": "normal case",
+     "files": [],
+     "slots": {
+      "Customer name": "Anna Test",
+      "Work folder": "{work}"
+     },
+     "note": "A plain customer name; no files are read."
+    },
+    {
+     "name": "blank name",
+     "files": [],
+     "slots": {
+      "Customer name": "   ",
+      "Work folder": "{work}"
+     },
+     "note": "The customer name is only spaces, so there is no name to put on a label."
+    }
+   ],
+   "editedBy": "claude",
+   "x": 820,
+   "y": 40
+  }
+ ]
+}

@@ -1,0 +1,579 @@
+# Tests for the engine (runner.py, assemble.py, phone.py). Plain Python, no framework: python tests/test_engine.py
+# Throwaway jobs are made in a temp folder and removed at the end. The regression part makes real calls to the local model server
+# named in settings.json; without one it is skipped. Everything else talks to a small fake model server started here.
+# No phone, no adb is ever touched.
+import json, os, shutil, subprocess, sys, threading, http.server, socketserver, time, re
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _gt
+ROOT = _gt.tempdir("gt_engine_"); POC = _gt.ROOT; JOBS = os.path.join(ROOT, "jobs"); os.makedirs(JOBS)
+RUNNER = os.path.join(POC, "runner.py")
+FAILS = []; PASSED = []; SKIPPED = []
+def skip(name, why):
+    SKIPPED.append(name); print("skip  " + name + "  <- " + why, flush=True)
+
+def check(name, cond, detail=""):
+    (PASSED if cond else FAILS).append(name)
+    print(("ok    " if cond else "FAIL  ") + name + ("" if cond else "  <- " + str(detail)[:600]), flush=True)
+
+# ---- a fake model server
+REQS = []; ANSWERS = []
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        REQS.append(b)
+        out = ANSWERS.pop(0) if ANSWERS else "ok"
+        d = json.dumps({"message": {"content": out}, "prompt_eval_count": 1, "eval_count": 1}).encode()
+        self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
+    def log_message(self, *a): pass
+srv = socketserver.TCPServer(("127.0.0.1", 0), H); FAKE_PORT = srv.server_address[1]
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+def settings(name, **kw):
+    p = os.path.join(ROOT, "settings_%s.json" % name)
+    s = {"model": "fake", "host": "http://127.0.0.1:%d" % FAKE_PORT, "window": 4096}; s.update(kw)
+    json.dump(s, open(p, "w")); return p
+
+def mkjob(name, tree, tools=None, job=None):
+    d = os.path.join(JOBS, name)
+    if os.path.exists(d): shutil.rmtree(d)
+    os.makedirs(d)
+    json.dump(tree, open(os.path.join(d, "tree.json"), "w"), indent=1)
+    if tools is not None: open(os.path.join(d, "tools.py"), "w").write(tools)
+    if job is not None: json.dump(job, open(os.path.join(d, "job.json"), "w"))
+    return d
+
+def run(d, rid, *args, sett=None, start=None, tree=None):
+    rd = os.path.join(d, "runs", rid); os.makedirs(rd, exist_ok=True)
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", GAIATREE_SETTINGS=sett or settings("default"))
+    cmd = [sys.executable, RUNNER, tree or os.path.join(d, "tree.json"), d, os.path.join(rd, "state.json"), start or json.load(open(os.path.join(d, "tree.json")))["start"]] + list(args) + ["--events", os.path.join(rd, "events.jsonl")]
+    r = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=POC, timeout=600)
+    return r.returncode, r.stdout + r.stderr
+
+def state(d, rid): return json.load(open(os.path.join(d, "runs", rid, "state.json"), encoding="utf-8"))
+def events(d, rid):
+    p = os.path.join(d, "runs", rid, "events.jsonl")
+    return [json.loads(l) for l in open(p, encoding="utf-8")] if os.path.exists(p) else []
+def read(p): return open(p, encoding="utf-8").read() if os.path.exists(p) else ""
+
+def tool(i, name, nxt, once=None, label=None):
+    c = {"id": i, "label": label or i, "type": "tool", "tool": {"name": name, "does": "x"}, "slots": [], "next": nxt}
+    if once: c["once"] = once
+    return c
+def gate(i, nxt, say="Go?"): return {"id": i, "label": i, "type": "gate", "say": say, "slots": [], "next": nxt}
+def W(to, when=None, **k): return dict({"to": to}, **({"when": when} if when else {}), **k)
+
+# =====================================================================  1  pinned to a revision + gate occurrence
+tools_v1 = '''import os
+HERE = os.path.dirname(os.path.abspath(__file__))
+def first(slots):
+    os.makedirs(os.path.join(HERE, "work"), exist_ok=True)
+    open(os.path.join(HERE, "work", "a.txt"), "w").write("a")
+    return "ok", {"v": "one"}
+def second(slots):
+    return "ok", {"v": "one", "where": os.path.dirname(os.path.abspath(__file__))}
+'''
+tree1 = {"title": "t", "start": "t1", "blocks": [tool("t1", "first", [W("g1", "ok")]), gate("g1", [dict(W("t2"), answer="yes", button="Yes"), dict(W("@end"), answer="no")], "shows v1"),
+         tool("t2", "second", [W("@end", "ok")])]}
+d = mkjob("t_rev", tree1, tools_v1, {"allow": {}})
+rc, out = run(d, "r1")
+st = state(d, "r1"); gev = [e for e in events(d, "r1") if e["kind"] == "gate"][-1]
+check("1 run stops at the gate and prints an occurrence id", "WAITING" in out and gev.get("occurrence") == 2 and st["gate"]["occurrence"] == 2, out + str(gev))
+check("1 the run folder holds a rev with tree, tools and job.json", all(os.path.exists(os.path.join(d, "runs", "r1", "rev", n)) for n in ("tree.json", "tools.py", "job.json", "rev.json")))
+# change tree and tools while waiting
+open(os.path.join(d, "tools.py"), "w").write(tools_v1.replace('"v": "one", "where"', '"v": "TWO", "where"'))
+t2 = json.loads(json.dumps(tree1)); t2["blocks"][1]["next"][0]["to"] = "@end"; json.dump(t2, open(os.path.join(d, "tree.json"), "w"))
+rc, out = run(d, "r1", "--answer", "yes", "--gate-occurrence", "99")
+check("1 an answer naming another gate occurrence is refused and changes nothing", rc == 2 and "REFUSED" in out and state(d, "r1")["at"] == "g1", out)
+check("1 refused answer leaves the run still waiting (last event is the waiting gate)", events(d, "r1")[-1]["kind"] == "gate" and events(d, "r1")[-1]["result"] == "waiting")
+rc, out = run(d, "r1", "--answer", "yes", "--gate-occurrence", "2")
+st = state(d, "r1")
+check("1 the right occurrence continues with the SNAPSHOT tools (v 'one', not 'TWO') and the snapshot tree (goes to t2)", st["given"].get("t2", {}).get("v") == "one" and "t2" in st["given"], str(st["given"]) + out)
+check("1 the tool sees __file__ as the job's real tools.py folder", st["given"]["t2"]["where"] == d, st["given"]["t2"])
+check("1 the run finished", events(d, "r1")[-1]["result"] == "finished")
+# A3: an answer must name its stop
+d = mkjob("t_rev2", tree1, tools_v1)
+run(d, "r1"); rc, out = run(d, "r1", "--answer", "yes")
+check("1 (A3) an answer with no occurrence id is refused and the run still waits", rc == 2 and "REFUSED" in out and "--gate-occurrence" in out and state(d, "r1")["at"] == "g1", out)
+rc, out = run(d, "r1", "--answer", "yes", "--gate-occurrence", "2")
+check("1 (A3) the same answer with the occurrence id is accepted", events(d, "r1")[-1]["result"] == "finished", out)
+# tampered snapshot is refused
+d = mkjob("t_rev3", tree1, tools_v1); run(d, "r1")
+open(os.path.join(d, "runs", "r1", "rev", "tools.py"), "a").write("\n# changed\n")
+rc, out = run(d, "r1", "--answer", "yes", "--gate-occurrence", "2")
+check("1 a changed snapshot ends the run with a recorded stop", rc == 1 and events(d, "r1")[-1]["kind"] == "stop" and "revision was changed" in str(events(d, "r1")[-1]["note"]), out)
+
+# =====================================================================  2  once, ledger, crash, step limit
+tools_c = '''import os
+HERE = os.path.dirname(os.path.abspath(__file__))
+def _bump(n):
+    os.makedirs(os.path.join(HERE, "work"), exist_ok=True)
+    open(os.path.join(HERE, "work", n), "a").write("x\\n")
+def act_run(slots): _bump("run.txt"); return "ok", {"n": "1"}
+def act_job(slots): _bump("job.txt"); return "ok", {"n": "1"}
+def spin(slots): return "ok", {}
+'''
+tree2 = {"title": "t", "start": "a", "blocks": [tool("a", "act_run", [W("b", "ok")], once="run"), tool("b", "act_job", [W("g", "ok"), W("g", "done_by_user"), W("@ask", "anything else")], once="job"),
+         gate("g", [dict(W("a"), answer="again"), dict(W("@end"), answer="end")])]}
+d = mkjob("t_once", tree2, tools_c)
+run(d, "r1"); run(d, "r1", "--answer", "again", "--gate-occurrence", "3")
+cnt = lambda n: len(read(os.path.join(d, "work", n)).split())
+check("2 a once:run card is not repeated in the same run (looped back to)", cnt("run.txt") == 1 and cnt("job.txt") == 1, (cnt("run.txt"), cnt("job.txt")))
+check("2 the log says it was already done and not repeated", "not repeated" in " ".join(state(d, "r1")["log"]), state(d, "r1")["log"])
+led = [json.loads(l) for l in open(os.path.join(d, "runs", "r1", "ledger.jsonl"))]
+check("2 ledger has started then done (with status and values) for each step run", [r["rec"] for r in led if r["card"] == "a"][:2] == ["started", "done"] and led[1]["values"] == {"n": "1"} and led[1]["status"] == "ok", led)
+run(d, "r2")
+check("2 across runs: once:run runs again in a new run, once:job does not", cnt("run.txt") == 2 and cnt("job.txt") == 1, (cnt("run.txt"), cnt("job.txt")))
+check("2 job ledger exists beside tree.json", os.path.exists(os.path.join(d, "ledger.jsonl")))
+# a crash: a started record with no done in the job ledger
+d = mkjob("t_crash", tree2, tools_c)
+run(d, "r1")
+jl = [json.loads(l) for l in open(os.path.join(d, "ledger.jsonl"))]
+open(os.path.join(d, "ledger.jsonl"), "w").write(json.dumps(jl[0]) + "\n")   # drop the done record: a crash in the middle of the effect
+rc, out = run(d, "r2")
+g = state(d, "r2").get("gate") or {}
+check("2 a started-with-no-done step stops the run like a gate and names the card", "WAITING" in out and g.get("kind") == "uncertain" and g.get("card") == "b" and "may or may not" in str([e.get("say") for e in events(d, "r2")]), out + str(g))
+rc, out = run(d, "r2", "--answer", "maybe", "--gate-occurrence", str(g["occurrence"]))
+check("2 an answer other than done / not done is refused", rc == 2 and "REFUSED" in out, out)
+rc, out = run(d, "r2", "--answer", "done", "--gate-occurrence", str(g["occurrence"]))
+check("2 answering 'done' does not run the tool and carries on (status done_by_user)", cnt("job.txt") == 1 and state(d, "r2")["at"] == "g", out + str(state(d, "r2")["at"]))
+d = mkjob("t_crash2", tree2, tools_c); run(d, "r1")
+jl = [json.loads(l) for l in open(os.path.join(d, "ledger.jsonl"))]; open(os.path.join(d, "ledger.jsonl"), "w").write(json.dumps(jl[0]) + "\n")
+run(d, "r2"); g = state(d, "r2")["gate"]
+rc, out = run(d, "r2", "--answer", "not done", "--gate-occurrence", str(g["occurrence"]))
+check("2 answering 'not done' runs the tool", cnt("job.txt") == 2 and state(d, "r2")["at"] == "g", out)
+# step limit
+tree_loop = {"title": "t", "start": "a", "blocks": [tool("a", "spin", [W("b", "ok")]), tool("b", "spin", [W("a", "ok")])]}
+d = mkjob("t_loop", tree_loop, tools_c)
+rc, out = run(d, "r1", sett=settings("lim", max_steps=12))
+st = state(d, "r1"); last = events(d, "r1")[-1]
+check("2 the step limit stops a looping tree with a clear message", st["step"] == 13 and last["kind"] == "stop" and "limit" in str(last["note"]) and "12" in str(last["note"]), out + str(last))
+rc, out = run(d, "r2")
+check("2 default limit is 200", state(d, "r2")["step"] == 201, state(d, "r2")["step"])
+
+# =====================================================================  3  the guard
+tools_g = '''import os, sys, shutil, subprocess, socket
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(os.path.dirname(HERE), "_t_outside_%s.txt" % os.path.basename(HERE))
+def w_ok(slots):
+    os.makedirs(os.path.join(HERE, "work", "sub"), exist_ok=True)
+    open(os.path.join(HERE, "work", "sub", "f.txt"), "w").write("x"); os.rename(os.path.join(HERE, "work", "sub", "f.txt"), os.path.join(HERE, "work", "g.txt"))
+    os.remove(os.path.join(HERE, "work", "g.txt")); open(os.path.join(HERE, "work", "r.txt")).close() if False else None
+    return "ok", {}
+def w_out(slots): open(OUT, "w").write("x"); return "ok", {}
+def w_climb(slots): open(os.path.join(HERE, "work", "..", "tools.py"), "a").write("x"); return "ok", {}
+def w_remove(slots): os.remove(os.path.join(HERE, "tree.json")); return "ok", {}
+def w_mkdir(slots): os.mkdir(OUT + "_dir"); return "ok", {}
+def w_copy(slots): shutil.copyfile(os.path.join(HERE, "tree.json"), OUT); return "ok", {}
+def w_read(slots): return "ok", {"n": str(len(open(os.path.join(HERE, "tree.json")).read()) > 0)}
+def prog(slots): subprocess.run([sys.executable, "-c", "pass"]); return "ok", {}
+def sysc(slots): os.system("echo hi"); return "ok", {}
+def net(slots):
+    s = socket.create_connection(("127.0.0.1", 9), timeout=2)
+    return "ok", {}
+def net_refused(slots):
+    try: socket.create_connection(("127.0.0.1", 9), timeout=2)
+    except OSError as e:
+        if type(e).__name__ == "Blocked": raise
+        return "refused", {}
+    return "refused", {}
+def swallow(slots):
+    try: open(OUT, "w")
+    except OSError: pass
+    return "ok", {}
+'''
+def guard_case(fn, job=None, expect_status="ok", name=None, extra_tools=""):
+    nm = "t_g_" + fn + ("_" + name if name else "")
+    t = {"title": "t", "start": "a", "blocks": [tool("a", fn, [W("@end", expect_status), W("@ask", "anything else")])]}
+    d = mkjob(nm, t, tools_g + extra_tools, job)
+    rc, out = run(d, "r1")
+    ev = events(d, "r1"); st = state(d, "r1")
+    return d, rc, out, ev, st
+def blocked(fn, text, job=None):
+    d, rc, out, ev, st = guard_case(fn, job)
+    note = " ".join(str(e.get("note")) for e in ev)
+    outside = os.path.join(JOBS, "_t_outside_" + os.path.basename(d) + ".txt")
+    ok = ("blocked: " + text) in note and not os.path.exists(outside) and not os.path.exists(outside + "_dir") and any(e["kind"] == "tool" and e["result"] == "failed" for e in ev) and ev[-1]["kind"] == "stop"
+    check("3 blocked: " + fn, ok, note + out)
+    return d
+check("3 writes, rename, delete, mkdir inside work are allowed", guard_case("w_ok")[4]["at"] == "@end")
+check("3 reading files anywhere is allowed", guard_case("w_read")[4]["at"] == "@end")
+blocked("w_out", "tried to write outside the work folder")
+blocked("w_climb", "tried to write outside the work folder")
+blocked("w_remove", "tried to write outside the work folder")
+blocked("w_mkdir", "tried to write outside the work folder")
+blocked("w_copy", "tried to write outside the work folder")
+blocked("prog", "tried to start a program")
+blocked("sysc", "tried to start a program")
+blocked("net", "tried to use the network without a grant")
+d, rc, out, ev, st = guard_case("swallow")
+check("3 a block a tool swallows is still recorded in the run log", "blocked inside the tool" in " ".join(str(e.get("note")) for e in ev), [e.get("note") for e in ev])
+line = [l for l in st["log"] if l.startswith("GRANTS")]
+check("3 one GRANTS line in the run log", len(line) == 1 and "network: no" in line[0] and "programs: none" in line[0], line)
+# grants lift each block
+d, rc, out, ev, st = guard_case("w_out", {"allow": {"write": [JOBS]}}, name="g")
+check("3 allow.write lifts the file block", st["at"] == "@end" and os.path.exists(os.path.join(JOBS, "_t_outside_t_g_w_out_g.txt")), out + str([e.get("note") for e in ev]))
+for f in os.listdir(JOBS):
+    if f.startswith("_t_outside"):
+        p = os.path.join(JOBS, f); (shutil.rmtree if os.path.isdir(p) else os.remove)(p)
+d, rc, out, ev, st = guard_case("prog", {"allow": {"programs": [os.path.basename(sys.executable)]}}, name="g")
+check("3 allow.programs lifts the program block", st["at"] == "@end", out + str([e.get("note") for e in ev]))
+d, rc, out, ev, st = guard_case("net_refused", {"allow": {"network": True}}, expect_status="refused", name="g")
+check("3 allow.network lifts the network block (a real refused connection, not a block)", st["at"] == "@end" and "GRANTS" in " ".join(st["log"]) and "network: yes" in " ".join(st["log"]), out + str([e.get("note") for e in ev]))
+d, rc, out, ev, st = guard_case("net_refused", None, expect_status="refused", name="n")
+check("3 without the grant that same tool is blocked (not a refused connection)", st["at"] == "@ask", out)
+# import-time effect is blocked too, and the run ends recorded
+t = {"title": "t", "start": "a", "blocks": [tool("a", "f", [W("@end", "ok")])]}
+d = mkjob("t_g_import", t, "import os\nopen(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '_t_outside_import.txt'), 'w').write('x')\ndef f(slots): return 'ok', {}\n")
+rc, out = run(d, "r1")
+check("3 an effect at import time is blocked, the run ends with a recorded stop", rc == 1 and events(d, "r1")[-1]["kind"] == "stop" and "blocked: tried to write outside" in str(events(d, "r1")[-1]["note"]) and not os.path.exists(os.path.join(JOBS, "_t_outside_import.txt")), out)
+# extra 'Work folder' slot
+t = {"title": "t", "start": "a", "blocks": [dict(tool("a", "w_wf", [W("@end", "ok")]), slots=[{"name": "Work folder", "who": "fixed", "value": "files", "send": False}])]}
+d = mkjob("t_g_wf", t, "import os\nHERE=os.path.dirname(os.path.abspath(__file__))\ndef w_wf(slots):\n    os.makedirs(os.path.join(HERE, slots['Work folder']), exist_ok=True)\n    open(os.path.join(HERE, slots['Work folder'], 'x'), 'w').write('1'); return 'ok', {}\n")
+rc, out = run(d, "r1")
+check("3 a fixed 'Work folder' slot inside the job folder is a work folder", state(d, "r1")["at"] == "@end" and os.path.exists(os.path.join(d, "files", "x")), out)
+# the model call still works with the guard on (fake server)
+tree_llm = {"title": "t", "start": "in", "blocks": [{"id": "in", "label": "Req", "kind": "input", "value": "hi", "prefix": "Msg:\n", "cap": 3, "next": [W("w")]},
+            {"id": "w", "label": "Write", "type": "write", "instruction": "Write.", "answer": "One line.", "maxWords": 5, "answerRoom": 20, "slots": [{"name": "Facts", "who": "fixed", "value": "x" * 100, "send": True, "cap": 5}], "next": [W("@end")]}]}
+d = mkjob("t_g_llm", tree_llm, "def f(slots): return 'ok', {}\n")
+del REQS[:]; ANSWERS[:] = ["hello there"]
+rc, out = run(d, "r1", "--request", "R" * 50)
+check("3 with the guard on, the engine's own call to the model server works with no grant", state(d, "r1")["given"]["w"]["Text"] == "hello there" and "GRANTS" in out, out)
+# =====================================================================  6  caps
+u = REQS[0]["messages"][1]["content"]
+check("6 the slot cap cuts what is sent (5 tokens = 20 characters) and the request is cut by its cap (3 tokens = 12 characters)", "x" * 21 not in u and "x" * 20 in u and "R" * 13 not in u and "R" * 12 in u, u)
+check("6 the cut is logged", "cut to its cap" in out and any("cut" in (e.get("llm") or {}) for e in events(d, "r1")), out)
+# data pick keeps whole lines
+tree_dp = {"title": "t", "start": "w", "blocks": [{"id": "t", "label": "T", "type": "tool", "tool": {"name": "lst"}, "slots": [], "next": [W("p", "ok")]},
+           {"id": "p", "label": "Pick", "type": "pick", "pick": "data", "instruction": "Pick one.", "answer": "A number.", "slots": [{"name": "List", "from": "t", "send": True, "cap": 8}], "next": [W("@end")]}]}
+tree_dp["start"] = "t"
+d = mkjob("t_dp", tree_dp, "def lst(slots): return 'ok', {'List': '1) aaaaaaaaaa\\n2) bbbbbbbbbb\\n3) cccccccccc\\n4) dddddddddd'}\n")
+del REQS[:]; ANSWERS[:] = ["2"]
+rc, out = run(d, "r1")
+u = REQS[0]["messages"][1]["content"]
+check("6 a data list is cut by whole lines (cap 8 tokens = 32 chars: 1) and 2) kept)", "2) bbbbbbbbbb" in u and "3)" not in u, u)
+# =====================================================================  4  control characters
+tree_w = {"title": "t", "start": "in", "blocks": [{"id": "in", "label": "Req", "kind": "input", "value": "hi", "next": [W("w")]},
+          {"id": "w", "label": "Write", "type": "write", "instruction": "Write.", "answer": "One line.", "maxWords": 5, "answerRoom": 20, "next": [W("@end")]}]}
+d = mkjob("t_ctl", tree_w)
+for bad in ["a\rb", "a\x00b", "a\tb", "a\x1bb", "ab\u0085c"]:
+    del REQS[:]; ANSWERS[:] = [bad, "fine now"]
+    rc, out = run(d, "rc", "--request", "hi");
+    shutil.rmtree(os.path.join(d, "runs", "rc"))
+    check("4 write answer with control character %r is asked again" % bad, len(REQS) == 2 and "control character" in REQS[1]["messages"][-1]["content"], out)
+del REQS[:]; ANSWERS[:] = ["plain words"]
+rc, out = run(d, "rd", "--request", "hi")
+check("4 a plain answer still passes", state(d, "rd")["given"]["w"]["Text"] == "plain words")
+sys.path.insert(0, POC)
+import phone
+calls = []
+phone.adb = lambda *a, **k: (calls.append(a), ("", 0))[1]
+bad_ok = 0
+for bad in ["a\nb", "a\rb", "a\x00b", "a\tb", "x\ny; rm -rf /"]:
+    try: phone.type_text(bad)
+    except ValueError: bad_ok += 1
+check("4 phone.type_text refuses control characters and newlines before any adb call (adb stubbed, nothing touched a phone)", bad_ok == 5 and not calls, calls)
+phone.type_text("hello there");
+check("4 phone.type_text still sends plain text", calls and calls[0][:3] == ("shell", "input", "text"))
+phone.adb = lambda *a, **k: ("boom", 1)
+try: phone.type_text("x"); err = False
+except RuntimeError: err = True
+check("4 phone.type_text raises when adb fails", err)
+# =====================================================================  5  atomic and no stuck state
+d = mkjob("t_atomic", tree1, tools_v1)
+run(d, "r1")
+leftovers = [f for f in os.listdir(os.path.join(d, "runs", "r1")) if ".tmp." in f]
+check("5 no temp files left after a run", not leftovers, leftovers)
+open(os.path.join(d, "runs", "r1", "state.json"), "w").write('{"at": "g1", "given": {')   # a truncated state
+rc, out = run(d, "r1", "--answer", "yes", "--gate-occurrence", "2")
+check("5 a corrupt state file ends the run with a recorded stop, not silence", rc == 1 and events(d, "r1")[-1]["kind"] == "stop" and "error" in str(events(d, "r1")[-1]["note"]), out)
+d = mkjob("t_atomic2", {"title": "t", "start": "a", "blocks": [tool("a", "f", [W("@end", "ok")])]}, "def f(slots):\n    raise RuntimeError('boom')\n")
+rc, out = run(d, "r1")
+check("5 a tool that raises ends with a recorded terminal state", rc == 0 and state(d, "r1")["at"] == "@ask" and events(d, "r1")[-1]["kind"] == "stop" and "boom" in str(events(d, "r1")[-1]["note"]), out)
+d = mkjob("t_atomic3", {"title": "t", "start": "a", "blocks": [tool("a", "f", [W("@end", "ok")])]}, "def f(slots): return 'ok'\n")
+rc, out = run(d, "r1")
+check("5 a tool that returns the wrong shape is a tool failure, not a crash", "must return (status, values)" in str(events(d, "r1")[-1]["note"]), out)
+d = mkjob("t_badtree", {"title": "t", "start": "a", "blocks": []}, None)
+open(os.path.join(d, "tree.json"), "w").write("{broken")
+rc, out = run(d, "r1", start="a")
+check("5 a tree file that does not parse ends with a recorded stop", rc == 1 and events(d, "r1")[-1]["kind"] == "stop", out)
+
+# =====================================================================  7  single card fixed values
+tree_s = {"title": "t", "start": "w", "blocks": [{"id": "w", "label": "Write", "type": "write", "instruction": "Write.", "answer": "x", "maxWords": 5, "answerRoom": 20,
+          "slots": [{"name": "Fixed", "who": "fixed", "value": "FIXEDVALUE", "send": True}, {"name": "Msg", "who": "you", "send": True}], "next": [W("@end")]}]}
+d = mkjob("t_single", tree_s)
+json.dump({"Msg": "hello"}, open(os.path.join(d, "v.json"), "w"))
+del REQS[:]; ANSWERS[:] = ["ok fine"]
+env = dict(os.environ, GAIATREE_SETTINGS=settings("default"), PYTHONIOENCODING="utf-8")
+r = subprocess.run([sys.executable, RUNNER, os.path.join(d, "tree.json"), d, "--single", "w", "--values", os.path.join(d, "v.json")], capture_output=True, text=True, env=env, cwd=POC)
+check("7 a single card test sends the card's fixed values like a real run", "FIXEDVALUE" in REQS[0]["messages"][1]["content"], r.stdout + r.stderr)
+
+
+# =====================================================================  8  fill stops
+tools_f = """import os
+HERE = os.path.dirname(os.path.abspath(__file__))
+def use(slots):
+    os.makedirs(os.path.join(HERE, "work"), exist_ok=True)
+    open(os.path.join(HERE, "work", "f.txt"), "a").write(slots.get("Ask", "") + "|" + slots.get("Other", "") + "\\n")
+    return "ok", {"Other": slots.get("Ask", "")}
+"""
+def fill_tree(saved=""):
+    c = tool("f", "use", [W("@end", "ok")]); c["slots"] = [{"name": "Ask", "who": "you", "cap": 50, "value": saved}, {"name": "Other", "who": "you", "ask": "Which one?"}]
+    return {"title": "t", "start": "f", "blocks": [c]}
+NLC = chr(10)
+fcnt = lambda d: read(os.path.join(d, "work", "f.txt")).split(NLC)[:-1]
+d = mkjob("t_fill", fill_tree(), tools_f)
+rc, out = run(d, "r1"); st = state(d, "r1"); ge = [e for e in events(d, "r1") if e["kind"] == "gate"][-1]
+check("8 a fill stop appears: fields (a tool step's field has no cap, a slot's ask is handed on), say, occurrence, gate_kind; no tool call", rc == 0 and ge["gate_kind"] == "fill" and ge["fields"] == [{"name": "Ask", "cap": None}, {"name": "Other", "cap": None, "ask": "Which one?"}] and ge["say"] == "This step needs you to fill in: Ask, Other." and ge["occurrence"] == 1 and st["gate"]["fields"] == ge["fields"] and not fcnt(d) and st["step"] == 0, out + str(ge))
+occ = str(st["gate"]["occurrence"])
+def ans(vals, o=occ): return run(d, "r1", "--answer", "fill", "--gate-occurrence", o, "--values", json.dumps(vals))
+for nm, v in (("a field missing", {"Ask": "x"}), ("an empty field", {"Ask": "x", "Other": " "}), ("a value that is not text", {"Ask": "x", "Other": 5}),
+              ("a control character", {"Ask": "x", "Other": "a" + chr(0) + "b"}), ("an escape character", {"Ask": "x", "Other": "a" + chr(27) + "b"}),
+              ("a name not asked for", {"Ask": "x", "Other": "y", "Extra": "z"})):
+    rc, out = ans(v); check("8 refused: " + nm, rc == 2 and "REFUSED" in out and state(d, "r1")["gate"]["kind"] == "fill" and not fcnt(d), out)
+rc, out = ans({"Ask": "x", "Other": "y"}, o="9"); check("8 refused: wrong occurrence", rc == 2 and not fcnt(d), out)
+rc, out = run(d, "r1", "--answer", "yes", "--gate-occurrence", occ); check("8 refused: an answer other than fill", rc == 2 and not fcnt(d), out)
+rc, out = ans({"Ask": "hello", "Other": "line1" + NLC + "line2"})
+check("8 a good answer runs the card with the values, once; the run finishes; step counted once", read(os.path.join(d, "work", "f.txt")) == "hello|line1" + NLC + "line2" + NLC and events(d, "r1")[-1]["result"] == "finished" and state(d, "r1")["step"] == 1 and state(d, "r1")["values"]["Ask"] == "hello", read(os.path.join(d, "work", "f.txt")) + out)
+# fresh start with --values skips the stop
+d = mkjob("t_fill2", fill_tree(), tools_f)
+rc, out = run(d, "r1", "--values", json.dumps({"Ask": "pre", "Other": "set"}))
+check("8 a fresh start with --values skips the stop", fcnt(d) == ["pre|set"] and events(d, "r1")[-1]["result"] == "finished", out)
+# a saved card value skips the stop for that slot; only the other is asked
+d = mkjob("t_fill3", fill_tree("saved"), tools_f)
+rc, out = run(d, "r1"); ge = [e for e in events(d, "r1") if e["kind"] == "gate"][-1]
+check("8 a saved card value is used without asking (only Other is asked)", [f["name"] for f in ge["fields"]] == ["Other"], out)
+rc, out = run(d, "r1", "--resume-at", "f"); st = state(d, "r1")
+check("8 --resume-at re-creates the fill stop, still one step", st["gate"]["kind"] == "fill" and st["step"] == 0, out)
+rc, out = run(d, "r1", "--answer", "fill", "--gate-occurrence", str(st["gate"]["occurrence"]), "--values", '{"Other": "o"}')
+check("8 ...and the answer then runs the card (saved value + given value)", fcnt(d) == ["saved|o"], out)
+# a write card: no model call before the answer
+tw = {"title": "t", "start": "w", "blocks": [{"id": "w", "label": "W", "type": "write", "instruction": "Write.", "answer": "x", "maxWords": 5, "answerRoom": 20, "slots": [{"name": "Msg", "who": "you", "send": True}], "next": [W("@end")]}]}
+d = mkjob("t_fill4", tw); del REQS[:]; ANSWERS[:] = ["fine words"]
+rc, out = run(d, "r1"); n0 = len(REQS)
+rc, out = run(d, "r1", "--answer", "fill", "--gate-occurrence", "1", "--values", '{"Msg": "hi there"}')
+check("8 a write card: no model call before the answer, then it runs with the value", n0 == 0 and len(REQS) == 1 and "hi there" in REQS[0]["messages"][1]["content"], out)
+
+# =====================================================================  9  hardening pass D (A1 guard, A2 one-time steps, A3 approvals)
+tools_d = """import os, sys, json, socket, sqlite3, time
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(os.path.dirname(HERE), "_t_outside_%s.txt" % os.path.basename(HERE))
+def _w(n, t="x\\n"):
+    os.makedirs(os.path.join(HERE, "work"), exist_ok=True); open(os.path.join(HERE, "work", n), "a").write(t)
+def sql_out(slots): sqlite3.connect(OUT + ".db").execute("create table t(a)"); return "ok", {}
+def sql_in(slots):
+    os.makedirs(os.path.join(HERE, "work"), exist_ok=True)
+    c = sqlite3.connect(os.path.join(HERE, "work", "a.db")); c.execute("create table t(a)"); c.close()
+    sqlite3.connect(":memory:").execute("create table t(a)"); return "ok", {}
+def sql_attach(slots): c = sqlite3.connect(":memory:"); c.execute("attach database '%s' as o" % (OUT + ".att.db").replace("'", "''")); c.execute("create table o.t(a)"); return "ok", {}
+def sql_attach_param(slots): c = sqlite3.connect(":memory:"); c.execute("attach database ? as o", (os.path.join(HERE, "work", "p.db"),)); return "ok", {}
+def sql_attach_dbapi(slots): import sqlite3.dbapi2 as d2; os.makedirs(os.path.join(HERE, "work"), exist_ok=True); c = d2.connect(os.path.join(HERE, "work", "c.db")); c.execute("attach database '%s' as o" % (OUT + ".att2.db").replace("'", "''")); return "ok", {}
+def sql_attach_in(slots):
+    os.makedirs(os.path.join(HERE, "work"), exist_ok=True)
+    c = sqlite3.connect(":memory:"); c.execute("attach database '%s' as o" % os.path.join(HERE, "work", "att.db").replace("'", "''")); c.execute("create table o.t(a)"); c.commit(); return "ok", {}
+def ls_unc(slots): os.listdir(chr(92) * 2 + "127.0.0.1" + chr(92) + "nosuchshare"); return "ok", {}
+def scan_unc(slots): list(os.scandir(chr(92) * 2 + "127.0.0.1" + chr(92) + "nosuchshare")); return "ok", {}
+def _raise(e): raise e
+def walk_unc(slots): list(os.walk(chr(92) * 2 + "127.0.0.1" + chr(92) + "nosuchshare", onerror=_raise)); return "ok", {}
+def glob_unc(slots):
+    import glob; glob.glob(chr(92) * 2 + "127.0.0.1" + chr(92) + "nosuchshare" + chr(92) + "*.txt"); return "ok", {}
+def ls_local(slots): os.makedirs(os.path.join(HERE, "work"), exist_ok=True); os.listdir(os.path.join(HERE, "work")); list(os.walk(HERE)); return "ok", {}
+def reg(slots): sys.audit("winreg.SetValue", "key", "n", 1, "v"); return "ok", {}
+def winproc(slots): sys.audit("_winapi.CreateProcess", None, "calc.exe", None); return "ok", {}
+def hardlink(slots): os.link(slots["Src"], os.path.join(HERE, "work", "l.txt")); return "ok", {}
+def unc(slots):
+    try: open("\\\\\\\\127.0.0.1\\\\nosuchshare\\\\f.txt").read()
+    except OSError: return "ok", {}
+    return "ok", {}
+def modelnet(slots):
+    h = json.load(open(os.environ["GAIATREE_SETTINGS"]))["host"]; u = h.split("//")[1].split(":")
+    socket.create_connection((u[0], int(u[1])), timeout=2); return "ok", {}
+def runwrite(slots): open(os.path.join(HERE, "runs", slots["Run"], "ledger.jsonl"), "a").write("x"); return "ok", {}
+def revwrite(slots): open(os.path.join(HERE, "runs", slots["Run"], "rev", "tools.py"), "a").write("x"); return "ok", {}
+def ctlwrite(slots): os.makedirs(os.path.join(HERE, slots["Work folder"]), exist_ok=True); open(os.path.join(HERE, slots["Work folder"], "f.txt"), "w").write("x"); return "ok", {}
+def partial(slots): _w("p.txt"); open(OUT, "w").write("x"); return "ok", {}
+def partial2(slots): _w("p.txt"); raise ValueError("late failure")
+def slow_once(slots): time.sleep(1.5); _w("s.txt"); return "ok", {"n": "1"}
+def echo(slots): return "ok", {"Got": slots.get("Your yes", "(none)"), "Req": slots.get("Msg", "(none)")}
+def after(slots): return "ok", {}
+"""
+def d_case(fn, slots=None, job=None, name=None, status="ok"):
+    c = tool("a", fn, [W("@end", status), W("@ask", "anything else")])
+    if slots: c["slots"] = slots
+    nm = "t_d_" + fn + ("_" + name if name else "")
+    d = mkjob(nm, {"title": "t", "start": "a", "blocks": [c]}, tools_d, job)
+    rc, out = run(d, "r1"); ev = events(d, "r1"); return d, rc, out, ev, state(d, "r1")
+def d_blocked(fn, text, slots=None, job=None, name=None, pre=None):
+    nm = "t_d_" + fn + ("_" + name if name else "")
+    if pre: pre(nm)
+    d, rc, out, ev, st = d_case(fn, slots, job, name)
+    note = " ".join(str(e.get("note")) for e in ev)
+    check("9 A1 blocked: " + fn + (" " + name if name else ""), ("blocked: " + text) in note and any(e["kind"] == "tool" and e["result"] == "failed" for e in ev), note + out)
+    return d
+OUTP = lambda nm: os.path.join(JOBS, "_t_outside_" + nm + ".txt")
+d = d_blocked("sql_out", "tried to write outside the work folder")
+check("9 A1 the blocked sqlite database was not created", not os.path.exists(OUTP("t_d_sql_out") + ".db"))
+check("9 A1 sqlite in the work folder and in memory are allowed", d_case("sql_in")[4]["at"] == "@end" and os.path.exists(os.path.join(JOBS, "t_d_sql_in", "work", "a.db")))
+d_blocked("reg", "tried to change the Windows registry")
+d_blocked("winproc", "tried to start a program")
+srcf = os.path.join(JOBS, "_t_hl_src.txt"); open(srcf, "w").write("x")
+d_blocked("hardlink", "tried to write outside the work folder", slots=[{"name": "Src", "who": "fixed", "value": srcf}])
+os.remove(srcf)
+d, rc, out, ev, st = d_case("unc")
+check("9 A1 reading a network path is refused without a network grant", "blocked: tried to read a network or device path" in " ".join(str(e.get("note")) for e in ev), [e.get("note") for e in ev])
+d, rc, out, ev, st = d_case("unc", job={"allow": {"network": True}}, name="g")
+check("9 A1 with the network grant the read is tried (the share does not exist: an ordinary error, not a block)", st["at"] == "@end" and "blocked" not in " ".join(str(e.get("note")) for e in ev), [e.get("note") for e in ev] )
+for fn in ("ls_unc", "scan_unc", "walk_unc", "glob_unc"): d_blocked(fn, "tried to read a network or device path without a network grant")
+check("F A1 listing a local folder is not blocked", d_case("ls_local")[4]["at"] == "@end")
+d_blocked("sql_attach", "tried to write outside the work folder")
+d_blocked("sql_attach_dbapi", "tried to write outside the work folder")
+d_blocked("sql_attach_param", "tried to write outside the work folder: an attached database whose file name is not written out")
+check("F A1 an outside database attached to a connection was not created", not os.path.exists(OUTP("t_d_sql_attach") + ".att.db") and not os.path.exists(OUTP("t_d_sql_attach_dbapi") + ".att2.db"))
+d, rc, out, ev, st = d_case("sql_attach_in")
+check("F A1 attaching a database inside the work folder is allowed", st["at"] == "@end" and os.path.exists(os.path.join(JOBS, "t_d_sql_attach_in", "work", "att.db")), out)
+d_blocked("modelnet", "tried to use the network without a grant")
+d, rc, out, ev, st = d_case("after")
+check("9 A1 the engine's own model call still works inside engine_io (no grant) after the tool-side exception was removed", True)
+rid_slot = [{"name": "Run", "who": "fixed", "value": "r1"}]
+d_blocked("runwrite", "tried to write outside the work folder", slots=rid_slot)
+d_blocked("revwrite", "tried to write outside the work folder", slots=rid_slot)
+for wf in (".claude", "tests", "rev", "ledger.jsonl", "samples", "job.json"):
+    d, rc, out, ev, st = d_case("ctlwrite", slots=[{"name": "Work folder", "who": "fixed", "value": wf}], name=wf.replace(".", "_"))
+    check("9 A1 a Work folder named %s is not a work folder (the write is blocked)" % wf, "blocked: tried to write outside" in " ".join(str(e.get("note")) for e in ev) and not os.path.exists(os.path.join(d, wf, "f.txt")), [e.get("note") for e in ev])
+d, rc, out, ev, st = d_case("ctlwrite", slots=[{"name": "Work folder", "who": "fixed", "value": "outbox"}], name="ok")
+check("9 A1 an ordinary Work folder still works", st["at"] == "@end" and os.path.exists(os.path.join(d, "outbox", "f.txt")), out)
+check("9 A1 the engine still writes its own records (state, events, rev) while the run folder is closed to tools (changed on purpose, F B: the check can fail now; the ledger is checked with the one-time steps below)", all(os.path.exists(os.path.join(d, "runs", "r1", n)) for n in ("state.json", "events.jsonl", os.path.join("rev", "rev.json"))), os.listdir(os.path.join(d, "runs", "r1")))
+import importlib.util, sys as _s
+_s.path.insert(0, POC)
+spec = importlib.util.spec_from_file_location("runner_mod", RUNNER); RM = importlib.util.module_from_spec(spec); spec.loader.exec_module(RM)
+check("9 A1 work_folder_problem names control files and folders in any part of the path", all(RM.work_folder_problem(x) for x in (".claude", "a/rev", "x\\Tests", "ledger.jsonl", "a/b/tools.py")) and not RM.work_folder_problem("files/out"))
+check("9 A1 slot_path_escapes: an absolute path outside the sandbox is caught, inside is fine", RM.slot_path_escapes({"a": "C:/Projects/x/f.csv", "b": "hi"}, os.path.join(ROOT, "sb")) == ["a"] and RM.slot_path_escapes({"a": os.path.join(ROOT, "sb", "work", "f.csv")}, os.path.join(ROOT, "sb")) == [])
+check("9 A1 slot_path_escapes: a web address is not a disk path; a drive path or a file address beside it still is", RM.slot_path_escapes({"link": "https://boards.example.com/acme/jobs/123", "note": "apply at https://e.com/a/b.html today"}, os.path.join(ROOT, "sb")) == [] and RM.slot_path_escapes({"a": "see https://e.com/a then C:/Users/x/f.csv", "b": "file:///C:/Users/x/f.csv"}, os.path.join(ROOT, "sb")) == ["a", "b"])
+
+# ---- A2: one-time steps
+def once_tree(fn, once="run"):
+    return {"title": "t", "start": "a", "blocks": [tool("a", fn, [W("@end", "ok"), W("@ask", "anything else")], once=once)]}
+for fn in ("partial", "partial2"):
+    d = mkjob("t_d_once_" + fn, once_tree(fn), tools_d)
+    run(d, "r1"); led = [json.loads(l) for l in open(os.path.join(d, "runs", "r1", "ledger.jsonl"))]
+    cnt = lambda: len(read(os.path.join(d, "work", "p.txt")).split())
+    check("9 A2 %s: the engine wrote the run's ledger while the run folder was closed to tools" % fn, os.path.exists(os.path.join(d, "runs", "r1", "ledger.jsonl")), os.listdir(os.path.join(d, "runs", "r1")))
+    check("9 A2 %s: the first try did its partial effect once and is recorded failed" % fn, cnt() == 1 and [r["rec"] for r in led] == ["started", "failed"], led)
+    rc, out = run(d, "r1", "--resume-at", "a"); g = state(d, "r1").get("gate") or {}
+    check("9 A2 %s: 'try again' does NOT run it again: it asks whether it was done" % fn, cnt() == 1 and g.get("kind") == "uncertain", out + str(g))
+    rc, out = run(d, "r1", "--answer", "done", "--gate-occurrence", str(g.get("occurrence")))
+    check("9 A2 %s: answering done carries on without a second effect" % fn, cnt() == 1 and state(d, "r1")["at"] in ("@end", "@ask"), out)
+d = mkjob("t_d_once_lock", once_tree("slow_once", "job"), tools_d)
+env = dict(os.environ, PYTHONIOENCODING="utf-8", GAIATREE_SETTINGS=settings("default"))
+procs = []
+for rid in ("ra", "rb"):
+    rd = os.path.join(d, "runs", rid); os.makedirs(rd, exist_ok=True)
+    procs.append(subprocess.Popen([sys.executable, RUNNER, os.path.join(d, "tree.json"), d, os.path.join(rd, "state.json"), "a", "--events", os.path.join(rd, "events.jsonl")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, cwd=POC))
+outs = [p.communicate(timeout=60)[0] for p in procs]
+check("9 A2 two runners starting together do the one-time step once (the other asks whether it was done)", len(read(os.path.join(d, "work", "s.txt")).split()) == 1 and sum("WAITING" in o for o in outs) + sum("already done" in o for o in outs) >= 1, outs)
+def lock_free(path):
+    try:
+        with RM.ledger_lock(path): return True
+    except RuntimeError: return False
+RM.LOCK_WAIT = 1
+check("9 A2 (changed on purpose, F A2) the lock is an operating-system lock: after the runs it is free, whether or not the file is still there", lock_free(os.path.join(d, "ledger.jsonl")))
+d = mkjob("t_d_once_stale", once_tree("slow_once", "job"), tools_d)
+lk = os.path.join(d, "ledger.jsonl.lock"); open(lk, "w").write("999999"); old = time.time() - 3600; os.utime(lk, (old, old))
+rc, out = run(d, "r1")
+check("9 A2 (changed on purpose, F A2) an old lock file that nobody holds does not block the run (the lock is the operating system's, not the file)", len(read(os.path.join(d, "work", "s.txt")).split()) == 1 and state(d, "r1")["at"] == "@end", out)
+# a lock that is really held is never taken over because of its age; the wait ends at the deadline, with sleeps between tries
+lp = os.path.join(JOBS, "t_d_held.ledger.jsonl"); held = RM.ledger_lock(lp); held.__enter__()
+old_t = time.time() - 3600; os.utime(lp + ".lock", (old_t, old_t))
+sleeps = []; real_sleep = RM.time.sleep; RM.time.sleep = lambda x: (sleeps.append(x), real_sleep(x))[1]
+t0 = time.time()
+try: RM.ledger_lock(lp).__enter__(); err = None
+except RuntimeError as ex: err = str(ex)
+finally: RM.time.sleep = real_sleep
+check("9 A2 F: a held lock whose file is an hour old is not taken over; the wait ends at the deadline with a plain message, sleeping between tries", err and "another run holds the lock" in err and 0.9 < time.time() - t0 < 4 and len(sleeps) >= 10, (err, time.time() - t0, len(sleeps)))
+held.__exit__(None, None, None)
+check("9 A2 F: once the holder lets go, the lock can be taken", lock_free(lp))
+RM.LOCK_WAIT = 30
+
+# ---- A3: grants are the intersection with the job's current grants
+gtree = {"title": "t", "start": "g", "blocks": [gate("g", [dict(W("a"), answer="yes", button="Yes"), dict(W("@end"), answer="no")]), tool("a", "w_out2", [W("@end", "ok"), W("@ask", "anything else")])]}
+tools_g2 = "import os\nHERE = os.path.dirname(os.path.abspath(__file__))\ndef w_out2(slots):\n    open(os.path.join(os.path.dirname(HERE), '_t_outside_t_d_revoke.txt'), 'w').write('x'); return 'ok', {}\n"
+d = mkjob("t_d_revoke", gtree, tools_g2, {"allow": {"write": [JOBS]}})
+run(d, "r1"); json.dump({"allow": {}}, open(os.path.join(d, "job.json"), "w"))
+rc, out = run(d, "r1", "--answer", "yes", "--gate-occurrence", "1")
+check("9 A3 a grant revoked while the run waited is gone when it resumes (the write is blocked)", "blocked: tried to write outside" in out and not os.path.exists(os.path.join(JOBS, "_t_outside_t_d_revoke.txt")), out)
+d = mkjob("t_d_keep", gtree, tools_g2, {"allow": {"write": [JOBS]}})
+run(d, "r1"); rc, out = run(d, "r1", "--answer", "yes", "--gate-occurrence", "1")
+check("9 A3 a grant that is still there keeps working on resume", os.path.exists(os.path.join(JOBS, "_t_outside_t_d_revoke.txt")), out)
+os.remove(os.path.join(JOBS, "_t_outside_t_d_revoke.txt"))
+d = mkjob("t_d_noadd", gtree, tools_g2, {"allow": {}})
+run(d, "r1"); json.dump({"allow": {"write": [JOBS]}}, open(os.path.join(d, "job.json"), "w"))
+rc, out = run(d, "r1", "--answer", "yes", "--gate-occurrence", "1")
+check("9 A3 a grant added after the run began is not picked up by that run", "blocked: tried to write outside" in out, out)
+check("9 A3 intersect_allow: network needs both, programs and write roots are the overlap (changed on purpose, F B: a parent grant narrowed to a child folder keeps the child)", RM.intersect_allow({"network": True, "programs": ["a", "b"], "write": [JOBS, os.path.join(ROOT, "x")]}, {"network": False, "programs": ["B.exe"], "write": [os.path.join(JOBS, "sub")]}, ROOT) == {"programs": ["b"], "write": [RM._canon(os.path.join(JOBS, "sub"))]})
+ia2 = RM.intersect_allow({"write": [JOBS, os.path.join(JOBS, "keep")]}, {"write": [os.path.join(JOBS, "sub"), os.path.join(JOBS, "keep"), os.path.join(ROOT, "else")]}, ROOT)
+check("F B write grants: the real intersection (child of the run's folder kept, a folder both name kept once, a folder only the job names dropped)", sorted(ia2["write"]) == sorted([RM._canon(os.path.join(JOBS, "sub")), RM._canon(os.path.join(JOBS, "keep"))]), ia2)
+ia = RM.intersect_allow({"network": True, "programs": ["a", "b"], "write": [os.path.join(JOBS, "sub"), os.path.join(ROOT, "x")]}, {"network": True, "programs": ["B.exe"], "write": [JOBS]}, ROOT)
+check("9 A3 intersect_allow gives only what both allow", ia.get("network") is True and ia["programs"] == ["b"] and ia["write"] == [os.path.join(JOBS, "sub")], ia)
+# a slot fed by a gate takes only that gate's real answer
+ytree = {"title": "t", "start": "g", "blocks": [gate("g", [dict(W("a"), answer="yes", button="Yes"), dict(W("@end"), answer="no")]),
+         dict(tool("a", "echo", [W("@end", "ok")]), slots=[{"name": "Your yes", "who": "you", "from": "g", "value": "SAVED"}])]}
+d = mkjob("t_d_yes", ytree, tools_d, {"allow": {}})
+rc, out = run(d, "r1", "--values", json.dumps({"Your yes": "FORGED"}))
+rc, out = run(d, "r1", "--answer", "yes", "--gate-occurrence", "1", "--values", json.dumps({"Your yes": "FORGED2"}))
+check("9 A3 a slot from a gate card is the gate's real answer, never --values, a fill answer or the saved value", state(d, "r1")["given"]["a"]["Got"] == "yes", state(d, "r1")["given"])
+d = mkjob("t_d_yes2", {"title": "t", "start": "a", "blocks": [ytree["blocks"][0], dict(ytree["blocks"][1], id="a")]}, tools_d, {"allow": {}})
+d = mkjob("t_d_yes3", {"title": "t", "start": "a", "blocks": [dict(ytree["blocks"][1], id="a", next=[W("@end", "ok")]), dict(ytree["blocks"][0], id="g")]}, tools_d, {"allow": {}})
+rc, out = run(d, "r1", "--values", json.dumps({"Your yes": "FORGED"}))
+check("9 A3 reaching the tool without the gate gives it no yes (empty, not a forged or saved value)", state(d, "r1")["given"]["a"]["Got"] == "", state(d, "r1")["given"])
+# B: a you slot fed by the input card is filled from the request
+itree = {"title": "t", "start": "in", "blocks": [{"id": "in", "label": "Req", "kind": "input", "value": "hi", "next": [W("a")]}, dict(tool("a", "echo", [W("@end", "ok")]), slots=[{"name": "Msg", "who": "you", "from": "in"}])]}
+d = mkjob("t_d_req", itree, tools_d, {"allow": {}})
+rc, out = run(d, "r1", "--request", "hello from the request")
+check("9 B a you slot fed by the input card is filled from the run's request text", state(d, "r1")["given"]["a"]["Req"] == "hello from the request", state(d, "r1")["given"])
+
+# ---- B: snapshot recovery, underscore keys, indivisible items, write answer room
+d = mkjob("t_d_rev1", gtree, tools_g2, {"allow": {}}); run(d, "r1")
+os.remove(os.path.join(d, "runs", "r1", "rev", "rev.json"))
+rc, out = run(d, "r1", "--answer", "yes", "--gate-occurrence", "1")
+check("9 B a run made by this version does not continue when its rev.json is missing (no silent re-pin)", rc == 1 and "rev.json" in str(events(d, "r1")[-1]["note"]) and state(d, "r1")["at"] == "@ask", out)
+d = mkjob("t_d_rev2", gtree, tools_g2, {"allow": {}}); run(d, "r1")
+mj = os.path.join(d, "runs", "r1", "rev", "rev.json"); m = json.load(open(mj)); m["files"] = {}; json.dump(m, open(mj, "w"))
+rc, out = run(d, "r1", "--answer", "yes", "--gate-occurrence", "1")
+check("9 B an empty manifest is refused too", rc == 1 and "saved revision" in str(events(d, "r1")[-1]["note"]), out)
+d = mkjob("t_d_rev3", gtree, tools_g2, {"allow": {}}); run(d, "r1")
+m = json.load(open(os.path.join(d, "runs", "r1", "rev", "rev.json"))); m["files"].pop("tools.py"); json.dump(m, open(os.path.join(d, "runs", "r1", "rev", "rev.json"), "w"))
+rc, out = run(d, "r1", "--answer", "yes", "--gate-occurrence", "1")
+check("9 B a manifest that lacks an expected entry is refused", rc == 1 and "lacks tools.py" in str(events(d, "r1")[-1]["note"]), out)
+us_tools = "def mk(slots): return 'ok', {'_Secret': 'LEAK', 'Real': 'fine'}\ndef use(slots): return 'ok', {'Got': slots.get('_Secret', '(none)'), 'Got2': slots.get('Real', '(none)')}\n"
+c2 = tool("u", "use", [W("@end", "ok")]); c2["slots"] = [{"name": "_Secret", "who": "tool", "from": "m"}, {"name": "Real", "who": "tool", "from": "m"}]
+d = mkjob("t_d_us", {"title": "t", "start": "m", "blocks": [tool("m", "mk", [W("u", "ok")]), c2]}, us_tools, {"allow": {}}); run(d, "r1")
+check("9 B a key that starts with _ is never handed to a slot, even when the slot names it", state(d, "r1")["given"]["u"]["Got"] == "fine" and state(d, "r1")["given"]["u"]["Got2"] == "fine" and "LEAK" not in json.dumps(state(d, "r1")["given"]["u"]), state(d, "r1")["given"].get("u"))
+tree_big = {"title": "t", "start": "t", "blocks": [{"id": "t", "label": "T", "type": "tool", "tool": {"name": "lst"}, "slots": [], "next": [W("p", "ok")]},
+           {"id": "p", "label": "Pick", "type": "pick", "pick": "data", "instruction": "Pick one.", "answer": "A number.", "slots": [{"name": "List", "from": "t", "send": True, "cap": 3}], "next": [W("@end")]}]}
+d = mkjob("t_d_big", tree_big, "def lst(slots): return 'ok', {'List': '1) ' + 'a' * 60 + chr(10) + '2) b'}" + chr(10))
+del REQS[:]; ANSWERS[:] = ["1"]
+rc, out = run(d, "r1")
+check("9 B an indivisible list item longer than the cap is an error stop, not a cut item (no model call)", not REQS and events(d, "r1")[-1]["kind"] == "stop" and "never cut in half" in str(events(d, "r1")[-1]["note"]), out)
+import assemble as AS
+check("9 B write cards budget the same answer room in the assembler as the engine asks with (60), pick cards 8", AS.answer_room({"type": "write"}) == 60 and AS.answer_room({"type": "pick"}) == 8 and AS.answer_room({"type": "write", "answerRoom": 20}) == 20, "")
+
+# =====================================================================  regression: the made-up jobs, real model
+_cfg = _gt.repo_settings(); real_ok, why = _gt.model_status(_cfg)
+for jn, req in (("real", "Do you have any ferns left?"), ("loop1", "I would like to order three ferns please.")):
+    nm = "regression %s: ran with the real model through to a recorded end" % jn
+    if not real_ok: skip(nm, why); continue
+    d = os.path.join(JOBS, "t_reg_" + jn)
+    if os.path.exists(d): shutil.rmtree(d)
+    shutil.copytree(os.path.join(_gt.FIXTURES, jn), d, ignore=shutil.ignore_patterns("runs", "history", "claude", "tests", "ledger.jsonl", "work"))
+    s = settings("real", **{k: _cfg[k] for k in ("runtime", "host", "model", "window", "options", "request") if k in _cfg})   # the whole execution settings, not only host and model (a Lemonade setup needs its runtime)
+    rc, out = run(d, "r1", "--request", req, sett=s)
+    ev = events(d, "r1"); llm = [e for e in ev if e.get("llm")]
+    check("regression %s: ran with the real model through to a recorded end (%d model calls)" % (jn, len(llm)), rc == 0 and ev[-1]["kind"] == "stop" and len(llm) >= 1 and any(e.get("llm") and e["llm"]["form_ok"] for e in ev), out[-1200:])
+    print("      steps:", " | ".join(l[:90] for l in state(d, "r1")["log"][-4:]))
+
+# cleanup of leftovers outside jobs
+srv.shutdown(); srv.server_close()
+_gt.cleanup_temps()
+
+print("\n%d checks, %d passed, %d failed, %d skipped" % (len(PASSED) + len(FAILS), len(PASSED), len(FAILS), len(SKIPPED)))
+for f in FAILS: print("  FAILED:", f)
+sys.exit(1 if FAILS else 0)

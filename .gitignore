@@ -1,0 +1,8 @@
+# Your jobs, runs and data stay on your computer and out of the repository
+/jobs/
+__pycache__/
+*.pyc
+settings.json.before-setup
+_runtimes/
+launch.json
+.gaiatree-server.lock

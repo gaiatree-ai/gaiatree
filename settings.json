@@ -1,0 +1,11 @@
+{
+ "model": "qwen3.5:9b-q4_K_M",
+ "host": "http://127.0.0.1:11434",
+ "window": 4096,
+ "claude_model": "sonnet",
+ "fix_rounds": 3,
+ "auto_validate": true,
+ "claude_max_usd": 3,
+ "claude_max_minutes": 45,
+ "max_steps": 200
+}

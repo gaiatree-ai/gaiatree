@@ -1,0 +1,16 @@
+# Builder kit, part 4: when tests fail (draft v0)
+
+After you build, a separate pass writes tests without seeing your cards or your tools. The program runs them: the cards the local model answers on the local model, and the tool steps in a sandbox. Failures come back to you, for up to three rounds.
+
+- Read each failure: what the card was given, what was expected, and what the model answered.
+- Fix the card, not the test. Ways to fix: reword the instruction or a wire's `when` in words a user would use; add or sharpen a rule line; split a card that does two things; move a hard rule into a tool check; cap a slot.
+- A fix is general. Never paste a test's input into a card as a special case.
+- Never weaken a rule that comes from the source to make a test pass.
+- If a test is wrong, meaning it expects something the job's description or the source does not say, call `dispute_test` with the test's `id` from `read_failures` (not its name) and the reason, and leave the card alone. The user decides. You cannot change or delete a test.
+- After fixing, run `check_job` and measure the changed cards. Then say in two or three lines which cards you changed and how. Do not rerun the tests yourself; the program reruns all of them.
+- A failing tool test shows the sample it used, what was expected and what the tool returned, and when the tool raised, the last line of the error and where in `tools.py`. Fix the tool, or a sample you made wrongly (a wrong file, a wrong slot value, a note that does not say what the file holds). Never fix the test.
+- A fix to a tool is general. Never test for a sample's file name or a sample's contents inside the tool, and never make the tool return what a test expects only for that sample.
+- A failing smoke test (made by the program) means the tool raised, wrote outside its work folder, or returned a status that has no wire, when given empty values and paths that do not exist. Check the inputs first and return a status of your own (for example `no_file` or `empty`) with a wire for it, instead of raising.
+- If a tool test expects something the card's `does` line or the job's description does not say, call `dispute_test`. If the test is right and your `does` line was wrong or vague, fix the `does` line (through `save_card`).
+- Notes from the test writer: when the test writer could not decide a case (it lists the case as a note: the card does not say what happens, or a case needs a file that was already in the work folder), the program asks you once, before the first round, and lists the notes by card. Answer each by making the card say it: the `does` text, the list of statuses the tool returns for the case, what each slot holds and in what form, and a sample for the case (a sample may start with saved work files). Fix the tool only if the card promised something the tool does not do. Do not change what a working tool does, and do not write tests or dispute a note. The test writer then rewrites the tests of the cards you changed. A note it writes again after that is left for the user.
+- If the same test fails again after your fix, try a different kind of fix, not the same one again. When the model keeps missing something a program could decide (a word is present, a number is over a limit, a status says so), move that decision into a tool step in the second round; do not wait for the third.

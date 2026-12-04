@@ -1,0 +1,10 @@
+# Tests
+
+Run everything with one command from the repository root: `python tests/run_all.py` (Python 3, standard library only).
+- `test_engine.py` covers the runner: pinned revisions, stops and answers, once-only steps and the ledger, the write/program/network guard, caps, fill-in stops, and the phone typing refusals (adb is stubbed).
+- `test_dashboard.py` covers the dashboard server (with `page_check.js` run through Node for the page's save and switch code): token and cross-site checks, revisions, the builder and test-writer hooks, validity states, stopping child processes, grants, the limits on kept runs, turn files, pass rows and Claude's error output (an active runner's own log is trimmed when a run is launched, not while it runs), and the page.
+- `test_tooltests.py` covers tool-step tests: sample files, the sandbox, judging forms, test validation and the validated state; samples that start from saved work files; the notes the test writer could not decide (the builder is asked once per loop, the user can leave one untested) with a made-up loop run in this process; and the page's own functions for the notes, waiting disputes, loop screen and test marks (`page_check_e.js`, through Node).
+- `run_all.py` picks a free port, starts a dashboard per script (own free port, own temp jobs folder) on a temp copy of `tests/fixtures/jobs` (made-up jobs only), runs the three scripts, prints one totals line each, stops the dashboard and removes every temp folder. Exit code 0 means nothing failed.
+- Each script also runs alone (`python tests/test_engine.py`); the dashboard ones then start their own dashboard.
+- No check starts a real Claude pass, and nothing touches a phone.
+- The two engine checks that call a real local model are skipped, and counted as skipped, when no model server answers at the host in `settings.json` (or the model is not installed); they run with that file's runtime, host, model, window, options and request. The page check group is skipped when Node.js is not installed. Everything else needs neither.
