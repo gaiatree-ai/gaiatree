@@ -47,7 +47,7 @@ def interface(T, b):
     slots = []
     for s in A.sent_slots(b):
         src = A.block_by(T, s.get("from") or "")
-        slots.append({"name": s["name"], "cap": s.get("cap"), "from": "fixed" if s.get("who") == "fixed" else (src["label"] if src else "(none)")})
+        slots.append(dict({"name": s["name"], "cap": s.get("cap"), "from": "fixed" if s.get("who") == "fixed" else (src["label"] if src else "(none)")}, **({"fixed": True} if s.get("who") == "fixed" else {})))   # "fixed" is the slot's own data; the label of a source card never decides it
     i = {"id": b["id"], "name": b["label"], "kind": kind, "for": plain_line(T, b), "thing": pc["label"] if pc else "",
          "given": {"request": {"cap": inp.get("cap")} if inp else None, "slots": slots}}
     if kind == STEP: i["can_go_to"] = [{"label": wire_label(T, n), "line": plain_line(T, A.block_by(T, n.get("to") or ""))} for n in nxt]
@@ -55,7 +55,10 @@ def interface(T, b):
     else: i["max_words"] = int(b.get("maxWords") or 12)
     return i
 
-def ihash(i): return hashlib.sha1(json.dumps(i, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
+def ihash(i):
+    if isinstance(i, dict) and isinstance((i.get("given") or {}).get("slots"), list):   # the "fixed" mark is read from the slot's data and does not change the hash tests were saved under
+        i = dict(i, given=dict(i["given"], slots=[{k: v for k, v in s.items() if k != "fixed"} if isinstance(s, dict) else s for s in i["given"]["slots"]]))
+    return hashlib.sha1(json.dumps(i, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
 
 def test_key(t):
     """what makes a test the same as another: its inputs (request and values, or sample and slot overrides) and what it expects"""
@@ -63,7 +66,7 @@ def test_key(t):
 
 def fixed_input_only(info):
     """a card that is given no request and no slot the user or an earlier step fills: its input cannot vary, so one test covers it"""
-    return info["given"]["request"] is None and not any(s["from"] != "fixed" for s in info["given"]["slots"])
+    return info["given"]["request"] is None and not any(not s.get("fixed") for s in info["given"]["slots"])
 
 def min_tests(info):
     """how many current tests a card needs: MIN_TESTS, or one for a card whose input cannot vary"""
@@ -71,22 +74,28 @@ def min_tests(info):
 
 def effective_key(info, t):
     """what a test really gives the model: the request (only when the card is given it) and the values of the slots that are not fixed (a fixed slot always sends its own text),
-    each cut to its cap the way the runner cuts it before a card goes to the model (values that differ only past the cap are one input).
-    The expectation does not count. A card that is given nothing that can change has one possible input, so its tests are told apart as a whole."""
-    sl = sorted((s for s in info["given"]["slots"] if s["from"] != "fixed"), key=lambda s: s["name"]); vals = t.get("values") if isinstance(t.get("values"), dict) else {}
-    if info["given"]["request"] is None and not sl: return test_key(t)
-    lines = info.get("kind") == LINE
-    def cut(v, cap, ln=False): return A.cap_text(v, cap, lines=ln)[0] if cap else v
-    return json.dumps([cut(str(t.get("request") or "").strip(), info["given"]["request"].get("cap")) if info["given"]["request"] is not None else None,
-                       [cut(str(vals.get(s["name"]) or "").strip(), s.get("cap"), lines) for s in sl]], ensure_ascii=False)
+    prepared by the same function the runner uses before a card goes to the model (each cut to its cap, nothing stripped): two inputs sent as different text never count as one,
+    and two sent as the same text count as one. The expectation does not count. A card that is given nothing that can change has one possible input, so its tests are told apart as a whole.
+    Raises ValueError when an input cannot be prepared (a line longer than the cap)."""
+    sl = sorted((s for s in info["given"]["slots"] if not s.get("fixed")), key=lambda s: s["name"]); vals = t.get("values") if isinstance(t.get("values"), dict) else {}
+    inp = info["given"]["request"]
+    if inp is None and not sl: return test_key(t)
+    got, req = A.prepare_sent(sl, inp.get("cap") if inp is not None else None, info.get("kind") == LINE,
+                              {s["name"]: str(vals.get(s["name"]) or "") for s in sl}, str(t.get("request") or "") if inp is not None else None)
+    return json.dumps([req, [got[s["name"]] for s in sl]], ensure_ascii=False)
 
 def targets(T, saved=None):
     """one interface per written LLM card, plus interface_hash, how many current tests it has and needs_tests (no current tests, or fewer than MIN_TESTS).
-    Tests count by their distinct inputs (the request and the slot values the card uses), whatever they expect."""
+    Tests count by their distinct inputs (the request and the slot values the card uses), whatever they expect. A test whose hash is out of date is not counted and its values are
+    not prepared; a test whose values can no longer be prepared (a line now longer than the cap) is out of date too, and never stops the list."""
     have = {}; seen = set(); ifc = {}
     for t in (saved or {}).get("tests") or []:
         b = A.block_by(T, t["card"]) if t.get("kind") != "tool" else None
-        if b is not None and R.card_kind(b) in ("pick", "write"): tk = effective_key(ifc.setdefault(b["id"], interface(T, b)), t)
+        if b is not None and R.card_kind(b) in ("pick", "write"):
+            if b["id"] not in ifc: i0 = interface(T, b); ifc[b["id"]] = (i0, ihash(i0))
+            if t.get("hash") != ifc[b["id"]][1]: continue   # out of date: it counts for nothing, so its values are not prepared
+            try: tk = effective_key(ifc[b["id"]][0], t)
+            except Exception: continue   # its input can no longer be prepared: out of date
         else: tk = test_key(t)
         k = (t["card"], t.get("hash"), tk)
         if k in seen: continue   # a copy of a test (same card, same inputs, same expectation) counts once
@@ -624,7 +633,7 @@ def validate(infos, tests, unsure, T=None):
             for k in vals:
                 if k not in slots: errs.append("%s: the card has no slot called %s. Its slots are: %s." % (tag, k, ", ".join(slots) or "none"))
             for s in info["given"]["slots"]:
-                if s["from"] != "fixed" and s["name"] not in vals: errs.append("%s: give a value for the slot %s (an empty text is fine)." % (tag, s["name"]))
+                if not s.get("fixed") and s["name"] not in vals: errs.append("%s: give a value for the slot %s (an empty text is fine)." % (tag, s["name"]))
         if not isinstance(ex, dict) or not ex: errs.append("%s: expect must say what a right answer looks like." % tag); continue
         for k, v in ex.items():
             if k not in KEYS[kind]: errs.append("%s: the expect key %s does not fit a card that %s. Allowed: %s." % (tag, k, kind, ", ".join(KEYS[kind]))); continue
@@ -649,12 +658,16 @@ def validate(infos, tests, unsure, T=None):
     per = {}
     seen_in = set()
     for t in out:
-        ek = (t["card"], effective_key(infos[t["card"]], t)) if t.get("kind") != "tool" else None   # a model card's tests count by distinct input, not by what they expect
+        ek = None
+        if t.get("kind") != "tool":   # a model card's tests count by distinct input, not by what they expect
+            try: ek = (t["card"], effective_key(infos[t["card"]], t))
+            except Exception as ex: errs.append("The test %s cannot be prepared as the card would send it: %s" % (json.dumps(t.get("name")), ex)); continue
         if ek is None or ek not in seen_in: per[t["card"]] = per.get(t["card"], 0) + 1
         if ek is not None: seen_in.add(ek)
     for cid, n in per.items():
         if infos[cid]["kind"] == TOOL:
-            if n < TOOL_MIN and not errs: errs.append("The tool step %s has only %d test%s in this call. Every tool step needs at least %d (different cases, not copies). Send the whole list again." % (cid, n, "" if n == 1 else "s", TOOL_MIN))
+            if n < TOOL_MIN:
+                if cid not in noted and not errs: errs.append("The tool step %s has only %d test%s in this call. Every tool step needs at least %d (different cases, not copies). Send the whole list again." % (cid, n, "" if n == 1 else "s", TOOL_MIN))   # a tool step with an unsure note may fall short in this save, as a card the model answers may; validation still finds it short
             elif infos[cid]["samples"] and not any(t.get("sample") for t in out if t["card"] == cid) and not errs:
                 errs.append("The tool step %s has samples (%s) but no test uses one. At least one test must set sample. Send the whole list again." % (cid, ", ".join(x["name"] for x in infos[cid]["samples"])))
         elif n < min_tests(infos[cid]) and cid not in noted and not errs: errs.append("The card %s has only %d test%s in this call. Every card needs at least %d (different requests or slot values, not copies and not the same input with another expectation). Send the whole list again." % (cid, n, "" if n == 1 else "s", MIN_TESTS))

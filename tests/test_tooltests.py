@@ -731,6 +731,52 @@ try:
 finally:
     SV.loop_pass = orig_pass_i; SV.claude_turn_view = orig_view_i
 shutil.rmtree(jd_i5, ignore_errors=True); shutil.rmtree(jdI, ignore_errors=True)
+# ======================================================== pass J: audit 5's coverage and note items
+# J 2: coverage uses the runner's own preparation (cut to the cap, nothing stripped)
+TJ = model_tree({"vary": [you("Note", 2)]})   # 8 characters
+infJ = {i["id"]: i for i in TK.targets(T=TJ, saved={"tests": [], "unsure": []})}
+lead = [tw("vary", "s%d" % k, {"Note": " " * k + "abcdefgh" + str(k)}) for k in range(8)]   # zero to seven leading spaces: eight different strings go to the model
+c, un, errs = TK.validate(infJ, lead, [], TJ)
+check("J 2 eight inputs that differ by leading spaces are sent as eight different texts, so they count as eight", not errs and len(c) == 8, errs)
+share_ok = "prepare_sent" in open(os.path.join(POC, "runner.py"), encoding="utf-8").read() and "prepare_sent" in open(os.path.join(DASH, "testkit.py"), encoding="utf-8").read()
+check("J 2 two inputs that are cut to the same text still count as one, and the key shares the runner's preparation function", TK.effective_key(infJ["vary"], tw("vary", "a", {"Note": "abcdefgh1"})) == TK.effective_key(infJ["vary"], tw("vary", "b", {"Note": "abcdefgh2"})) and share_ok, "")
+# J 3: a slot is fixed by its own data, never by the label of the card it comes from
+TJ3 = model_tree({"vary": [dict(you("Note", 50), **{"from": "src"})]})
+TJ3["blocks"].append({"id": "src", "label": "fixed", "type": "write", "playbook": "x", "instruction": "Write one short line.", "slots": [], "next": [], "x": 2, "y": 2})
+inf3 = {i["id"]: i for i in TK.targets(T=TJ3, saved={"tests": [], "unsure": []})}
+check("J 3 a slot fed by a card named fixed can change: the card needs the full number of tests", inf3["vary"]["min_tests"] == TK.MIN_TESTS and inf3["vary"]["needs_tests"] is True, inf3["vary"])
+c, un, errs = TK.validate(inf3, [tw("vary", "n%d" % k, {"Note": "v%d" % k}) for k in range(8)], [], TJ3)
+check("J 3 ...eight different inputs are eight tests, and a value for the slot is required", not errs and len(c) == 8 and TK.validate(inf3, [tw("vary", "z", {})], [], TJ3)[2], errs)
+check("J 3 a slot whose own data says fixed is still fixed (one test is enough)", infos["const"]["min_tests"] == 1, infos["const"]["min_tests"])
+# J 4: a test that can no longer be prepared does not break the list
+TJ4 = model_tree({"pk": [you("Items", 20)]}); TJ4["blocks"][0].update(type="pick", pick="data", next=[{"to": "@end"}])
+infJ4 = {i["id"]: i for i in TK.targets(T=TJ4, saved={"tests": [], "unsure": []})}
+old_t = dict(tw("pk", "old", {"Items": "1) abcdefgh"}), hash=infJ4["pk"]["interface_hash"], id="old-1")
+TJ4["blocks"][0]["slots"][0]["cap"] = 2   # the cap is lowered: "1) abcdefgh" no longer fits as a first line (that changes the card, so the saved test is out of date)
+try: tg = TK.targets(TJ4, {"tests": [old_t], "unsure": []}); ok4 = len(tg) == 1 and tg[0]["tests_now"] == 0
+except Exception as ex: ok4 = False; tg = repr(ex)
+check("J 4 after the cap is lowered the target list still works and the old test counts for nothing", ok4, tg)
+same_hash = dict(old_t, hash=TK.ihash(TK.interface(TJ4, TJ4["blocks"][0])))   # a test whose hash is current but whose line cannot be prepared
+try: tg = TK.targets(TJ4, {"tests": [same_hash], "unsure": []}); ok4b = len(tg) == 1 and tg[0]["tests_now"] == 0
+except Exception as ex: ok4b = False; tg = repr(ex)
+check("J 4 a current test that cannot be prepared is treated as out of date and does not raise", ok4b, tg)
+infJ4b = {i["id"]: i for i in TK.targets(T=TJ4, saved={"tests": [], "unsure": []})}
+try: c, un, errs = TK.validate(infJ4b, [tw("pk", "big", {"Items": "1) abcdefgh"})] * 1, [], TJ4); ok4c = bool(errs) and any("big" in e for e in errs)
+except Exception as ex: ok4c = False; errs = repr(ex)
+check("J 4 saving a test that cannot be prepared returns a plain problem naming the test instead of raising", ok4c, errs)
+try: v4 = TK.validity(tempfile.mkdtemp(prefix="gt_j4_"), TJ4, {}, None, None); okv = isinstance(v4, dict)
+except Exception as ex: okv = False; v4 = repr(ex)
+check("J 4 validation keeps working", okv, v4)
+# J 5: a note saved together with too few tool tests
+okt = [{"sample": "s1", "expect": {"status": "ok"}}]
+cj5, uj5, ej5 = TK.validate({"c": info}, [dict({"card": "c", "name": "n0"}, **okt[0])], [{"card": "c", "reason": "unsure what an empty file should give"}])
+check("J 5 one valid tool test with a note for that tool is accepted, both are kept", not ej5 and len(cj5) == 1 and len(uj5) == 1 and uj5[0]["card"] == "c", ej5)
+cj5b, uj5b, ej5b = TK.validate({"c": info}, [dict({"card": "c", "name": "n0"}, **okt[0])], [])
+check("J 5 the same single tool test without a note is still refused as too few", ej5b and "at least 3" in ej5b[0], ej5b)
+td5 = tempfile.mkdtemp(prefix="gt_j5_"); TKJ = {"c": dict(info, interface_hash="hJ5")}
+sm5, er5 = TK.save_batch(td5, TKJ, [dict({"card": "c", "name": "n0"}, **okt[0])], [{"card": "c", "reason": "unsure what an empty file should give"}])
+check("J 5 saving both works, and the card is still short of tests", not er5 and sm5 and sm5["saved"] == 1 and len(TK.load(td5)["unsure"]) == 1, (sm5, er5))
+
 # B kit words: optional fields, ask only what the step needs, and no question before the step that makes its choices
 k2 = open(os.path.join(POC, "kit", "02_card_format.md"), encoding="utf-8").read(); k3 = open(os.path.join(POC, "kit", "03_building.md"), encoding="utf-8").read()
 check("I B1 the card format kit says what optional does (true or false, only a you slot, marked '(optional)', may stay empty, not asked again)", '"optional": true' in k2 and "(optional)" in k2 and "only on a `you` slot" in k2 and "does not ask for that slot again" in k2, "")

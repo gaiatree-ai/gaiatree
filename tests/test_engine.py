@@ -368,7 +368,7 @@ rc, out = run(d, "r1", "--answer", "fill", "--gate-occurrence", occ5, "--values"
 check("I B1 a required field must still have text (an empty one is refused, the stop stays)", rc == 2 and "REFUSED" in out and "Ask" in out and state(d, "r1")["gate"]["kind"] == "fill" and not fcnt(d), out)
 rc, out = run(d, "r1", "--answer", "fill", "--gate-occurrence", occ5, "--values", json.dumps({"Ask": "first", "Other": ""}))
 check("I B1 an optional field left empty is accepted: the card runs with it empty and the run finishes", fcnt(d) == ["first|"] and events(d, "r1")[-1]["result"] == "finished", fcnt(d) + [out[-200:]])
-check("I B1 ...and the slot is remembered as skipped for this run", state(d, "r1").get("skipped") == ["f|Other"], state(d, "r1").get("skipped"))
+check("I B1 ...and the slot is remembered as skipped for this run", state(d, "r1").get("skipped") == [["f", "Other"]], state(d, "r1").get("skipped"))
 # a run that comes back to the same card does not stop again for the skipped optional slot (only for what is still missing)
 d = mkjob("t_fill6", opt_tree(), tools_f)
 rc, out = run(d, "r1")
@@ -378,6 +378,24 @@ check("I B1 a skipped optional slot is not asked for again: the new stop has onl
 d = mkjob("t_fill7", opt_tree(asks=False), tools_f)
 rc, out = run(d, "r1"); ge7 = [e for e in events(d, "r1") if e["kind"] == "gate"][-1]
 check("I B3 when a field has no question of its own the line stays as it was and names the slots", ge7["say"] == "This step needs you to fill in: Ask, Other." and ge7["fields"][1].get("optional") is True, ge7)
+# J 1: a skipped optional field is stored as [card id, slot name], and a card id or slot name with a bar in it cannot make another card's required field look skipped
+def bar_tree():
+    a = tool("a", "use", [W("a|b", "ok")]); a["slots"] = [{"name": "b|c", "who": "you", "optional": True}]
+    b = tool("a|b", "use", [W("@end", "ok")]); b["slots"] = [{"name": "c", "who": "you"}]
+    return {"title": "t", "start": "a", "blocks": [a, b]}
+d = mkjob("t_bar", bar_tree(), tools_f)
+rc, out = run(d, "r1"); stb = state(d, "r1")
+rc, out = run(d, "r1", "--answer", "fill", "--gate-occurrence", str(stb["gate"]["occurrence"]), "--values", json.dumps({"b|c": ""}))
+stb = state(d, "r1"); gb = stb.get("gate") or {}
+check("J 1 the skip is stored as a two-item list [card id, slot name]", stb.get("skipped") == [["a", "b|c"]], stb.get("skipped"))
+check("J 1 card a|b still asks for its own required slot c (the skip of slot b|c on card a is not its skip)", gb.get("card") == "a|b" and [f["name"] for f in gb.get("fields") or []] == ["c"], (gb, out[-200:]))
+d = mkjob("t_bar2", fill_tree(), tools_f)
+rc, out = run(d, "r1"); st6b = state(d, "r1"); st6b["skipped"] = [["f", "Ask"]]; st6b.pop("gate", None); st6b["values"] = {}; st6b["at"] = "f"; json.dump(st6b, open(os.path.join(d, "runs", "r1", "state.json"), "w"))
+rc, out = run(d, "r1", "--resume-at", "f"); ge6b = [e for e in events(d, "r1") if e["kind"] == "gate"][-1]
+check("J 1 a skip is honored only for a slot that is optional on the card: a required slot is asked even when a skip is listed", "Ask" in [f["name"] for f in ge6b["fields"]], ge6b["fields"])
+st6c = state(d, "r1"); st6c["skipped"] = [["f", "Ask"], "f|Other"]; st6c.pop("gate", None); st6c["at"] = "f"; json.dump(st6c, open(os.path.join(d, "runs", "r1", "state.json"), "w"))
+import runner as R   # noqa
+check("J 1 the older text form is read only as an exact match of this card and slot", R.skip_listed(st6c, "f", "Other") and not R.skip_listed(st6c, "f|Oth", "er") and R.skip_listed(st6c, "f", "Ask"), "")
 rc, out = run(d, "r1", "--values", json.dumps({"Ask": "", "Other": "x"}))
 check("I B1 an empty run value is still refused at the start (only a fill-in answer may leave an optional field empty)", rc != 0 and "empty" in out, out[-300:])
 

@@ -345,6 +345,17 @@ def control_free(s):
     """True when s has no control characters (C0, DEL, C1). A newline is a control character too: callers that allow several lines split first."""
     return all(ord(c) >= 32 and not 0x7f <= ord(c) <= 0x9f for c in s)
 
+def skip_listed(S, card_id, slot):
+    """was this optional field left empty earlier in the run? An entry is [card id, slot name]; an older state's text "id|slot" counts only when it matches this card and slot exactly"""
+    for e in (S or {}).get("skipped") or []:
+        if isinstance(e, (list, tuple)) and len(e) == 2 and e[0] == card_id and e[1] == slot: return True
+        if isinstance(e, str) and e == "%s|%s" % (card_id, slot): return True
+    return False
+
+def skip_honored(S, card, slot):
+    """a skip counts only for a slot that is optional on this card"""
+    return slot.get("optional") is True and skip_listed(S, card["id"], slot["name"])
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("tree"); ap.add_argument("tools_dir")
@@ -377,17 +388,9 @@ def main():
 
     def capped(card, values, request_text, cuts):
         """what is sent is limited to each slot's cap (tokens, about 4 characters each); the input card's cap limits the request"""
-        out = dict(values)
-        for s in A.sent_slots(card):
-            v = out.get(s["name"])
-            if s.get("cap") and isinstance(v, str):
-                t, c = A.cap_text(v, s["cap"], lines=card.get("pick") == "data")
-                if c: cuts.append(cut_note(card, "slot " + s["name"], len(v), len(t), s["cap"])); out[s["name"]] = t
         inp = A.input_for(T, card)
-        if inp and inp.get("cap") and request_text is not None:
-            t, c = A.cap_text(request_text, inp["cap"])
-            if c: cuts.append(cut_note(card, "the request", len(request_text), len(t), inp["cap"])); request_text = t
-        return out, request_text
+        return A.prepare_sent(A.sent_slots(card), inp.get("cap") if inp else None, card.get("pick") == "data", values, request_text,
+                              on_cut=lambda what, before, after, cap: cuts.append(cut_note(card, what, before, after, cap)))
 
     def ask_llm(card, values, extra=None):
         cuts = []
@@ -579,8 +582,7 @@ def main():
                 if empty_req: return refuse(at, "the value for %s is empty" % ", ".join(empty_req))
                 for f in g["fields"]:   # an optional field left empty is not asked for again in this run
                     if f.get("optional") and not (vals_in.get(f["name"]) or "").strip():
-                        k_ = "%s|%s" % (g["card"], f["name"])
-                        if k_ not in S.setdefault("skipped", []): S["skipped"].append(k_)
+                        if not skip_listed(S, g["card"], f["name"]): S.setdefault("skipped", []).append([g["card"], f["name"]])
                 S.pop("gate", None); answer = None
         S["values"].update(vals_in)
 
@@ -606,7 +608,7 @@ def main():
             nxt = [x for x in card.get("next") or [] if x]
             kind = card_kind(card)
             if kind in ("tool", "pick", "write"):
-                miss = [s for s in card.get("slots") or [] if s and s.get("who") == "you" and (A.block_by(T, s.get("from") or "") or {}).get("kind") != "input" and (A.block_by(T, s.get("from") or "") or {}).get("type") != "gate" and not (slot_values(card).get(s["name"]) or "").strip() and ("%s|%s" % (card["id"], s["name"])) not in (S.get("skipped") or [])]
+                miss = [s for s in card.get("slots") or [] if s and s.get("who") == "you" and (A.block_by(T, s.get("from") or "") or {}).get("kind") != "input" and (A.block_by(T, s.get("from") or "") or {}).get("type") != "gate" and not (slot_values(card).get(s["name"]) or "").strip() and not skip_honored(S, card, s)]
                 if miss:
                     names = [s["name"] for s in miss]
                     asked = all(isinstance(s.get("ask"), str) and s["ask"].strip() for s in miss)   # every field has its own question: the line says so without the slot names

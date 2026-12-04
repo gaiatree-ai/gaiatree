@@ -354,6 +354,7 @@ try:
     def fake_cmd_i(j_, resume, usd=None):
         seen_i.append((resume, usd))
         if mode_i[0] == "noresult": return [sys.executable, "-c", "import sys; sys.stdin.read(); sys.exit(3)"]
+        if resume is None and mode_i[0] == "retrynoresult": return [sys.executable, "-c", "import sys; sys.stdin.read(); sys.exit(3)"]
         if resume is None: raise OSError("cannot start")
         return [sys.executable, "-c", "import sys, json; sys.stdin.read(); print(json.dumps({'type': 'result', 'is_error': True, 'total_cost_usd': 1.0, 'usage': {'input_tokens': 10, 'output_tokens': 5}, 'num_turns': 2, 'session_id': 's1'})); sys.exit(1)"]
     mode_i = ["noresult"]
@@ -368,9 +369,15 @@ try:
         sti2 = {"turn": "20261204-040405", "proc": None, "working": True, "stopped": False, "message": "x", "role": "build"}
         rowi2, resi2 = SV.claude_pass(j3, sti2, "x")
         check("I A1 a retry that fails to launch counts the first try once (1.0 - 0.2 base = 0.80, not 1.60)", len(seen_i) == 2 and abs(rowi2["cost"] - 0.8) < 0.001 and rowi2["in"] == 10 and rowi2["is_error"], (seen_i, rowi2))
+        mode_i[0] = "retrynoresult"; del seen_i[:]
+        sti3 = {"turn": "20261204-040406", "proc": None, "working": True, "stopped": False, "message": "x", "role": "build"}
+        rowi3, resi3 = SV.claude_pass(j3, sti3, "x")
+        tfi3 = open(os.path.join(d3, "claude", "turns", sti3["turn"] + ".jsonl"), encoding="utf-8").read()
+        check("J 6 a retry that itself ends with no result: the row keeps the first try's known cost (0.80) and says the total could not be read", len(seen_i) == 2 and rowi3.get("cost_unknown") is True and rowi3["is_error"] is True and abs(rowi3["cost"] - 0.8) < 0.001 and "could not be read" in tfi3, (seen_i, rowi3))
+        check("J 6 ...a retry that cannot even start still does not say cost_unknown (nothing ran)", rowi2.get("cost_unknown") is None, rowi2)
     finally:
         for k, v in saved_fn.items(): setattr(SV, k, v)
-    for t_ in (sti["turn"], sti2["turn"]):
+    for t_ in (sti["turn"], sti2["turn"], sti3["turn"]):
         for ext in (".jsonl", ".err.txt"):
             try: os.remove(os.path.join(d3, "claude", "turns", t_ + ext))
             except OSError: pass

@@ -114,6 +114,25 @@ def cap_text(text, cap, lines=False):
     if sp > room * 0.8: cut = cut[:sp]
     return cut.rstrip(), True
 
+def prepare_sent(slots, input_cap, lines, values, request_text, on_cut=None):
+    """What really goes to the model: each sent slot's text and the request cut to their caps, with nothing stripped. The runner and the test coverage count both use this one function.
+    slots: the sent slots (name and cap); input_cap: the input card's cap or None when the card is not given the request; lines: True for a card that picks a line.
+    on_cut(what, before, after, cap) is called for each cut. Returns (values, request text). A line longer than its cap raises ValueError."""
+    out = dict(values)
+    for s in slots:
+        v = out.get(s["name"])
+        if s.get("cap") and isinstance(v, str):
+            t, c = cap_text(v, s["cap"], lines=lines)
+            if c:
+                if on_cut: on_cut("slot " + s["name"], len(v), len(t), s["cap"])
+                out[s["name"]] = t
+    if input_cap and request_text is not None:
+        t, c = cap_text(request_text, input_cap)
+        if c:
+            if on_cut: on_cut("the request", len(request_text), len(t), input_cap)
+            request_text = t
+    return out, request_text
+
 def answer_room(card):
     """the tokens left for the answer: the card's answerRoom, else the same default the engine asks with (60 for a card that writes, 8 for one that picks)"""
     return int(card.get("answerRoom") or (60 if card.get("type") == "write" else 8))

@@ -1124,6 +1124,10 @@ def claude_pass(j, st, message):
             first = result; first_cost = max(0, ((first or {}).get("total_cost_usd") or 0) - base); left = lim_usd - first_cost
             if time.monotonic() < deadline_at and left > 0: claude_save_session(j, None); base = 0; result = None; result, rc = once(None, round(left, 6))   # the new conversation gets only what is left of the pass's time and money; each try keeps its own record (a retry that cannot start leaves the first try counted once, in first)
             else: first = None   # nothing is left, so the pass ends with this result
+            if first is not None and result is None and not st["stopped"] and not st.get("deadline"):   # the new conversation ended with no result: the first try's cost is recorded, and the total cannot be read
+                st["cost_unknown"] = True
+                try: put({"type": "gaiatree_error", "text": "The new conversation ended without a result, so the total cost of this pass could not be read. Only the first try's cost is counted."})
+                except Exception: pass
         if own_session and result and (not result.get("is_error") or hit_cap(result)) and result.get("session_id"): claude_save_session(j, result["session_id"], result.get("total_cost_usd") or 0)
     except Exception as ex:
         try: put({"type": "gaiatree_error", "text": "%s: %s" % (type(ex).__name__, ex)})
