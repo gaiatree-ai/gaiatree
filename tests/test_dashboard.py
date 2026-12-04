@@ -365,6 +365,8 @@ try:
         if resume is None and mode_i[0] in ("retrystopped", "retrydeadline"):   # K B2: the retry was started, then stopped (or ran out of time) before any result
             (sti4 if mode_i[0] == "retrystopped" else sti5)["stopped" if mode_i[0] == "retrystopped" else "deadline"] = True
             return [sys.executable, "-c", "import sys; sys.stdin.read(); sys.exit(3)"]
+        if resume is None and mode_i[0] == "retryok":   # recheck 2: the retry is a real process that would answer; the check breaks its output pipe
+            return [sys.executable, "-c", "import sys, json; sys.stdin.read(); print(json.dumps({'type': 'result', 'is_error': False, 'total_cost_usd': 0.5, 'usage': {'input_tokens': 20, 'output_tokens': 7}, 'num_turns': 3, 'session_id': 's2'}))"]
         if resume is None: raise OSError("cannot start")
         return [sys.executable, "-c", "import sys, json; sys.stdin.read(); print(json.dumps({'type': 'result', 'is_error': True, 'total_cost_usd': 1.0, 'usage': {'input_tokens': 10, 'output_tokens': 5}, 'num_turns': 2, 'session_id': 's1'})); sys.exit(1)"]
     mode_i = ["noresult"]
@@ -410,6 +412,31 @@ try:
         mode_i[0] = "firstdeadline"; del seen_i[:]
         rowi7, resi7 = SV.claude_pass(j3, sti7, "x")
         check("recheck: a first try that runs out of time before any result says cost_unknown and is not retried", len(seen_i) == 1 and rowi7.get("deadline") is True and rowi7.get("cost_unknown") is True, (seen_i, rowi7))
+        class BrokenRead:   # recheck 2: the output pipe fails after the process started and reported some usage
+            def __iter__(self):
+                yield b'{"type":"assistant","message":{"usage":{"input_tokens":1000}}}\n'
+                raise OSError("made-up pipe read failure")
+        real_spawn = SV.spawn; broken_at = [0]; spawned = [0]
+        def spawn_broken(cmd, **kw):
+            pr = real_spawn(cmd, **kw); spawned[0] += 1
+            if spawned[0] == broken_at[0]: pr.stdout = BrokenRead()
+            return pr
+        try:
+            SV.spawn = spawn_broken
+            mode_i[0] = "retryok"; del seen_i[:]; spawned[0] = 0; broken_at[0] = 1
+            stiA = {"turn": "20261204-040413", "proc": None, "working": True, "stopped": False, "message": "x", "role": "build"}
+            rowiA, resiA = SV.claude_pass(j3, stiA, "x")
+            check("recheck 2: a first try whose output cannot be read after it started says cost_unknown and is not retried", len(seen_i) == 1 and rowiA.get("cost_unknown") is True and rowiA["is_error"] is True, (seen_i, rowiA))
+            del seen_i[:]; spawned[0] = 0; broken_at[0] = 2
+            stiB = {"turn": "20261204-040414", "proc": None, "working": True, "stopped": False, "message": "x", "role": "build"}
+            rowiB, resiB = SV.claude_pass(j3, stiB, "x")
+            check("recheck 2: a retry whose output cannot be read keeps the first try's cost (0.80) and says cost_unknown", len(seen_i) == 2 and rowiB.get("cost_unknown") is True and abs(rowiB["cost"] - 0.8) < 0.001, (seen_i, rowiB))
+        finally:
+            SV.spawn = real_spawn
+            for t_ in ("20261204-040413", "20261204-040414"):
+                for ext in (".jsonl", ".err.txt"):
+                    try: os.remove(os.path.join(d3, "claude", "turns", t_ + ext))
+                    except OSError: pass
         check("recheck: known_cost reads only a real number of 0 or more", SV.known_cost({"total_cost_usd": 0}) == 0 and SV.known_cost({"total_cost_usd": 1.5}) == 1.5 and all(SV.known_cost(x) is None for x in (None, {}, {"total_cost_usd": None}, {"total_cost_usd": "2"}, {"total_cost_usd": True}, {"total_cost_usd": -0.1}, {"total_cost_usd": float("nan")}, {"total_cost_usd": float("inf")})))
     finally:
         for k, v in saved_fn.items(): setattr(SV, k, v)

@@ -1088,7 +1088,7 @@ def claude_pass(j, st, message):
                       env=dict(os.environ, PYTHONIOENCODING="utf-8"), creationflags=0x08000000 if os.name == "nt" else 0)
         except BaseException:
             errf.close(); raise
-        st["proc"] = p; res = None
+        st["proc"] = p; res = None; tries[0] += 1   # this try has started: from here on it has a cost, known or not
         pump = threading.Thread(target=pump_limited, args=(p.stderr, errf), daemon=True); pump.start()
         def late():   # the wall-clock limit of a pass: past it the pass is ended and reported, never left waiting
             st["deadline"] = True; kill_tree(p)
@@ -1113,13 +1113,13 @@ def claude_pass(j, st, message):
             if p.poll() is None: kill_tree(p)
             pump.join(timeout=3); errf.close()
         return res, p.returncode
-    row = None; base = 0; first = None; first_cost = 0
+    row = None; base = 0; first = None; first_cost = 0; tries = [0, 0]   # tries: how many were started, and how many came back to be accounted for
     try:
         os.makedirs(os.path.join(cd, sub), exist_ok=True)
         tf = open(os.path.join(cd, sub, tid + ".jsonl"), "a", encoding="utf-8")
         put({"type": "gaiatree_start", "message": message, "t": datetime.now().isoformat(timespec="seconds")})
         sid = claude_session(j) if own_session else None; base = claude_session_cost(j) if sid else 0
-        result, rc = once(sid)
+        result, rc = once(sid); tries[1] += 1
         if result is None:   # no result at all (it ended, was stopped or ran out of time): what this try cost cannot be read, so it is never retried (a retry would get a fresh spending allowance)
             st["cost_unknown"] = True
             if not st["stopped"] and not st.get("deadline"):
@@ -1133,7 +1133,7 @@ def claude_pass(j, st, message):
         if sid and not st["stopped"] and not st.get("deadline") and not hit_cap(result) and result and result.get("is_error") and known_cost(result) is not None:
             put({"type": "gaiatree_retry", "text": "The earlier conversation could not be continued, so this is a new conversation."})
             first = result; first_cost = max(0, ((first or {}).get("total_cost_usd") or 0) - base); left = lim_usd - first_cost
-            if time.monotonic() < deadline_at and left > 0: claude_save_session(j, None); base = 0; result = None; result, rc = once(None, round(left, 6))   # the new conversation gets only what is left of the pass's time and money; each try keeps its own record (a retry that cannot start leaves the first try counted once, in first)
+            if time.monotonic() < deadline_at and left > 0: claude_save_session(j, None); base = 0; result = None; result, rc = once(None, round(left, 6)); tries[1] += 1   # the new conversation gets only what is left of the pass's time and money; each try keeps its own record (a retry that cannot start leaves the first try counted once, in first)
             else: first = None   # nothing is left, so the pass ends with this result
             if first is not None and known_cost(result) is None:   # the new conversation was started and ended with no result (finished, stopped or out of time) or with no readable cost: the first try's cost is recorded, and the total cannot be read
                 st["cost_unknown"] = True
@@ -1152,6 +1152,7 @@ def claude_pass(j, st, message):
                    "cache_read": (u.get("cache_read_input_tokens") or 0) + (u0.get("cache_read_input_tokens") or 0), "out": (u.get("output_tokens") or 0) + (u0.get("output_tokens") or 0), "cost": round(max(0, (known_cost(result) or 0) - base) + (first_cost if first else 0), 6),
                    "is_error": bool(st["stopped"] or result is None or result.get("is_error"))}
             if st["stopped"]: row["stopped"] = True
+            if tries[0] > tries[1]: st["cost_unknown"] = True   # a try started and never came back (an error while its output was read): what it cost cannot be read; known costs are kept
             if st.get("cost_unknown"): row["cost_unknown"] = True; row["is_error"] = bool(row["is_error"] or result is None or first is not None)   # the cost shown is then only what could be read
             if st.get("deadline"):
                 row["deadline"] = True; row["is_error"] = True
