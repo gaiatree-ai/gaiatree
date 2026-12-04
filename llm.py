@@ -1,6 +1,6 @@
 """The one place that talks to the local model server. Knows no job.
 
-Settings it reads (settings.json):
+Settings it reads (settings.json, then settings.local.json beside it, which is never committed and wins):
   runtime   "ollama" (default) or "openai": any server that speaks the OpenAI chat API, such as Lemonade
   host      the server's address, for example http://127.0.0.1:11434 (Ollama) or http://127.0.0.1:13305 (Lemonade)
   model     the model's name on that server

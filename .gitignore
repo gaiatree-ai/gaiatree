@@ -5,4 +5,6 @@ __pycache__/
 settings.json.before-setup
 _runtimes/
 launch.json
+launch.cmd
+settings.local.json
 .gaiatree-server.lock

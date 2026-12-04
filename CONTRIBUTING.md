@@ -22,7 +22,7 @@ This adds a line like this to the commit message, using your real name and the e
 
     Signed-off-by: Your Name <you@example.com>
 
-If you forgot, fix the last commit with `git commit --amend -s`. Pull requests with unsigned commits cannot be merged.
+If you forgot, fix the last commit with `git commit --amend -s`. We require DCO sign-off before merging.
 
 Contributions are licensed under the Apache License 2.0 (see `LICENSE`).
 

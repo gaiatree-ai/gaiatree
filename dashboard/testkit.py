@@ -808,7 +808,10 @@ def view(td, T, cfg=None, jd=None, tool_names=None):
     tests = list(saved["tests"]) + ([smoke_test(b) for b in tool_cards(T, tool_names)] if jd else [])
     for t in tests:
         is_tool = t.get("kind") == "tool"; smoke = bool(t.get("smoke"))
-        info = infos.get(t["card"]); stale = info is None or (not smoke and info["interface_hash"] != t.get("hash")); r = res.get(t["id"]) or {}; d = dp.get(t["id"])
+        info = infos.get(t["card"]); stale = info is None or (not smoke and info["interface_hash"] != t.get("hash")); r = res.get(t["id"]) or {}; d = dp.get(t["id"]); stale_why = None
+        if not stale and not is_tool and not smoke:   # a current test whose values can no longer be prepared is left out of coverage, so its row reads as out of date too
+            try: effective_key(info, t)
+            except Exception: stale = True; stale_why = "This test's input no longer fits the card, so it is out of date; the test is written again on the next validation."
         card = A.block_by(T, t["card"])
         # a result only counts while the test, the card as built, the tool file and the model settings are what they were when it ran
         if card is not None and t["card"] not in impls: impls[t["card"]] = tool_impl_text(card, jd) if (is_tool and jd) else impl_text(T, card)
@@ -820,7 +823,7 @@ def view(td, T, cfg=None, jd=None, tool_names=None):
                      "kind": "tool" if is_tool else "model", "sample": t.get("sample"), "made_by": "program" if smoke else "test writer",
                      "sample_note": next((x["note"] for x in card_samples(card or {}) if x["name"] == t.get("sample")), "") if (is_tool and t.get("sample")) else "",
                      "expect": t["expect"], "expected": expected_text(t["expect"]), "status": status, "outcome": outcome, "answer": r.get("answer") if outcome else None, "reason": r.get("reason") if outcome else None,
-                     "in": r.get("in"), "out": r.get("out"), "seconds": r.get("seconds"), "at": r.get("at"), "dispute": d, "result_outdated": old, "gap": r.get("gap") if outcome else None})
+                     "in": r.get("in"), "out": r.get("out"), "seconds": r.get("seconds"), "at": r.get("at"), "dispute": d, "result_outdated": old, "gap": r.get("gap") if outcome else None, "stale_why": stale_why})
     tot = {"tests": len(rows)}
     for s in ("pass", "fail", "error", "stale", "disputed", "not run"): tot[s.replace(" ", "_")] = sum(1 for r in rows if r["status"] == s)
     names = {i["id"]: i["name"] for i in infos.values()}

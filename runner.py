@@ -28,8 +28,10 @@ DEFAULTS = {"model": "qwen3.5:9b-q4_K_M", "host": "http://127.0.0.1:11434", "win
 
 def load_settings():
     s = dict(DEFAULTS)
-    try: s.update(json.load(open(os.environ.get("GAIATREE_SETTINGS") or os.path.join(HERE, "settings.json"), encoding="utf-8")))
-    except Exception: pass
+    sf = os.environ.get("GAIATREE_SETTINGS") or os.path.join(HERE, "settings.json")
+    for f in (sf, os.path.join(os.path.dirname(sf), "settings.local.json")):   # settings.local.json (never committed) is read after settings.json: a key or any personal setting goes there, its values win, a missing file is fine
+        try: s.update(json.load(open(f, encoding="utf-8")))
+        except Exception: pass
     return s
 
 def card_kind(card):

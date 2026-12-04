@@ -15,19 +15,19 @@ Status: **alpha**. It works end to end on the author's Windows PC. Expect rough 
 
 - **Every card shows its size before it runs.** The dashboard shows an estimate of each card's tokens next to the count measured on your model.
 - **The model can only choose a listed move.** On a pick card the local model answers with one letter or one line number, and code checks it. Anything else is asked again or stops. Its answer is never run as code.
-- **Every card the model answers is tested on your own model, and every tool step is tested in a sandbox.** A job can be run before it is validated: the page says plainly which state it is in (validated, stale, validated with gaps, or not validated).
+- **Cards the model answers can be tested on your own model, and tool steps in a sandbox.** A job can be run before it is validated, so check the state the page shows (validated, stale, validated with gaps, or not validated) and any gaps it lists before you run it.
 - **The numbers are published per runtime and per machine**, processor-only included (below).
 
 ## Why
 
-Small local models invent facts when you hand them a whole job, but they pass narrow, checked steps. So the trust moves from the model to the structure around it: Claude builds and tests the steps once, and the local model only chooses among moves the card allows. A finished tree runs with no Claude and no cloud.
+Small local models invent facts when you hand them a whole job, but they pass narrow, checked steps. So the trust moves from the model to the structure around it: Claude builds and tests the steps once, and the local model only chooses among moves the card allows. A finished tree runs with no Claude. It also runs with no cloud when your model server and the tools you grant are local; a remote server address or a tool you let use the network does reach out.
 
 ## Runs on
 
-- Runtimes: **Lemonade** (AMD's local AI server) and **Ollama**. One setting switches between them.
+- Runtimes: **Lemonade** (AMD's local AI server) and **Ollama**. To switch, set `runtime`, `host` and `model` together (see Settings).
 - Windows 10 and 11. Linux and macOS are not tested yet.
 - Python 3.10 or newer. No packages to install: the program uses only the standard library.
-- Your own Claude Code sign-in, for building and fixing jobs only. GaiaTree holds no key and needs no account.
+- Your own Claude Code sign-in, for building and fixing jobs only. GaiaTree needs no Claude API key and no account. A model server that wants a key can be given one in `settings.local.json` (see Settings).
 
 ## Measured so far
 
@@ -42,13 +42,13 @@ Small local models invent facts when you hand them a whole job, but they pass na
 | Qwen 3.5 4B | Ollama | processor only, 4 threads | 69 | 3.5 / 3.9 | 3.2 GB RAM |
 | Qwen 3.5 2B | Ollama | processor only, 20 threads | 59 | 2.1 / 1.8 | 2.4 GB RAM |
 
-Measured December 4, 2026 on one desktop (Intel i7-12700KF, 64 GB RAM). Processor-only times moved by about 30 percent between passes, because the machine was doing other work.
+Measured December 4, 2026 on one desktop (Intel i7-12700KF, 64 GB RAM). Processor-only times moved by about 30 percent between passes, because the machine was doing other work (the four-thread rows are clean reruns). Times are the median per test. They leave out the time to load the model and include up to three tries at an answer.
 
-**No graphics card and 16 GB of RAM:** the 4B (3.2 GB) and the 9B (6.2 GB) both fit. Held to 4 processor threads, a card takes about 3.5 to 6.5 seconds, so a job runs in minutes where a graphics card takes seconds. The 9B kept its accuracy on the processor (74 of 75). The 4B passed 69 to 70. The 2B passed 59 and got 10 of 26 picks wrong, so the 4B is the smallest model we would run a job on.
+**No graphics card and 16 GB of RAM:** the 4B (3.2 GB) and the 9B (6.2 GB) should both fit. We did not run on a 16 GB PC: the fit comes from memory use measured on this 64 GB PC. Held to 4 processor threads, a card takes about 3.5 to 6.5 seconds, so a job should run in minutes where a graphics card takes seconds (job times are estimates from the per-card times). The 9B kept its accuracy on the processor (74 of 75). The 4B passed 69 to 70. The 2B passed 59 and got 10 of 26 picks wrong on the graphics card and 11 of 26 on the processor, so the 4B is the smallest model we would run a job on.
 
 **Lemonade and Ollama:** the same 9B weights passed 69 to 71 on Lemonade and 75 on Ollama. The misses are write cards (and one pick on CUDA). We have not found the cause yet; the two runtimes format the chat differently. A tree's tests run on your own runtime before it is called validated, so a card that misses on your setup shows up there.
 
-How to read it: 75 saved tests from two made-up jobs, each test one card answered by the local model and judged by fixed rules (did it pick an allowed move, the right line, a short enough text). Same tests, same settings, every row. Times are per card on the machine named.
+How to read it: 75 saved tests from two made-up jobs, each test one card answered by the local model and judged by fixed rules (did it pick an allowed move, the right line, a short enough text). Same tests, same settings, every row. Times are the median per test on the machine named.
 
 ## Quick start
 
@@ -66,7 +66,7 @@ The setup script checks that Python really runs, whether Claude Code is installe
 2. **Claude lists what the job does.** You tick the things you want built.
 3. **Claude builds each thing as cards**: steps the local model answers (a pick or a short piece of writing), tool steps (small Python functions Claude writes), and stops that wait for your yes.
 4. **A separate Claude pass writes tests** from the cards' descriptions only, without seeing how they were built. For tool steps the builder supplies small made-up sample files, the test writer says what should come out, and each tool test runs in a throwaway sandbox. Your local model runs the card tests. Failures go back to the builder, up to three rounds.
-5. **Run it.** Type a request, or set a loop. The local model picks the path and the next step on each card. A step that needs something from you stops and asks: a value to fill in, or a yes before anything is changed.
+5. **Run it.** Type a request, or set a loop. The local model picks the path and the next step on each card. A step that needs something from you stops and asks: a value to fill in, or a yes. Claude is told to put a stop that asks for your yes before any step that changes something outside your PC; the program warns about a missing one but does not force it.
 6. **Something breaks later?** The run stops at that card. Try the step again, start over, or call Claude back to fix just that card.
 
 ## What keeps it safe
@@ -82,26 +82,26 @@ This is an alpha: the tool boundary stops mistakes in honestly written tools, no
 
 ## Settings
 
-`settings.json`:
+`settings.json`. A model-server key (`api_key`) or any personal setting belongs in a `settings.local.json` beside it: it is read after `settings.json`, its values win, and it is never committed.
 
 | Setting | Meaning |
 |---|---|
 | `runtime` | `ollama`, or `openai` for any server that speaks the OpenAI chat API, such as Lemonade |
 | `host` | The server's address, for example `http://127.0.0.1:13305` (Lemonade) or `http://127.0.0.1:11434` (Ollama) |
 | `model` | The model's name on that server |
-| `window` | Context window in tokens (default 4096; every card is built to fit) |
+| `window` | Context window in tokens (default 4096). Cards are sized to aim for it and the dashboard shows each card's size, but a full request is not guaranteed to fit |
 | `options` | Ollama only, optional: for example `{"num_gpu": 0}` to run on processor and memory only |
 | `request` | OpenAI-style servers only, optional: extra request fields |
 | `claude_model` | The Claude model used for building (default `sonnet`) |
 | `fix_rounds` | How many times failures go back to the builder (default 3) |
-| `claude_max_usd` | Most one Claude pass may spend, in dollars (default 3; a missing or zero value means 3) |
+| `claude_max_usd` | The spending cap for one Claude pass, in dollars (default 3; a missing or zero value means 3). A pass cut off before it reports its cost is marked cost unknown and is not retried by itself |
 | `claude_max_minutes` | Longest one Claude pass may run (default 45); a pass past it is stopped and reported |
 | `max_steps` | Most cards one run may walk (default 200) |
 | `tries` | How many times a card's answer is asked again when it is in the wrong form (default 3) |
 
 ## Built with Lemonade
 
-This alpha is our entry for AMD's Lemonade Developer Challenge. Lemonade serves the local model for every card, and the engine switches between Lemonade and Ollama with one setting. The same saved tests run on both, and the table above reports each runtime separately. Lemonade: https://github.com/lemonade-sdk/lemonade
+This alpha is our entry for AMD's Lemonade Developer Challenge. Lemonade serves the local model for every card, and the engine switches between Lemonade and Ollama through `runtime`, `host` and `model`. The same saved tests run on both, and the table above reports each runtime separately. Lemonade: https://github.com/lemonade-sdk/lemonade
 
 ## Layout
 

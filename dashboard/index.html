@@ -1781,7 +1781,7 @@ function renderTests() {
       if (r.kind === "tool" && r.made_by !== "program") row.appendChild(h("small", { text: "sample: " + (r.sample ? r.sample + (r.sample_note ? " (" + r.sample_note + ")" : "") : "none") }));
       row.appendChild(h("small", { text: "expected: " + r.expected, title: r.why || "" }));
       if (r.answer != null && r.status !== "stale") row.appendChild(h("small", { text: (r.kind === "tool" ? "returned: " : "answered: ") + cut(r.answer, 160) + (r.outcome === "fail" && r.reason ? " (" + r.reason + ")" : ""), title: fmt(r.answer) }));
-      if (r.status === "stale") row.appendChild(h("small", { text: "The card's interface changed; the test is written again on the next validation." }));
+      if (r.status === "stale") row.appendChild(h("small", { text: r.stale_why || "The card's interface changed; the test is written again on the next validation." }));
       if (r.status === "disputed" && r.dispute) row.appendChild(h("small", { text: "The builder says this test is wrong: " + r.dispute.why + " (you decide at the top of this tab)" }));
       card.appendChild(row);
     });

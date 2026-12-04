@@ -108,7 +108,7 @@ if ($Runtime -eq "ollama") {
     Miss "$Model is not installed in Ollama."
     if ($ModelHost -and $ModelHost -notmatch "127\.0\.0\.1|localhost") { Say "  The server is on another computer: pull the model there, or run this again with -Model <a model it has>. Installed: $($names -join ', ')" }
     else {
-      $a = Read-Host "  Pull it now with 'ollama pull $Model'? This downloads the model to this computer. (y/n)"
+      $a = Read-Host "  Pull it now with 'ollama pull $Model'? This downloads the model to this computer. Ollama keeps its models in its own folder (.ollama\models under your user profile, or wherever OLLAMA_MODELS points), not in this program's folder. (y/n)"
       if ($a -eq "y") { & ollama pull $Model } else { Say "  Pull it later, or run this again with -Model <a model you have>. Installed: $($names -join ', ')" }
     }
   }
@@ -170,3 +170,4 @@ if ($NoStart) {
 }
 Say "4. Starting the dashboard at http://127.0.0.1:$Port  (the page opens when the server answers; close this window to stop it)"
 & $py (Join-Path $here "dashboard\server.py") --jobs $jobs --port $Port --open
+if (-not $modelPresent) { exit 2 }   # the dashboard has stopped, and the model was never on the server: a non-zero exit code here too, so a script that calls this can tell

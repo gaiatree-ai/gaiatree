@@ -767,6 +767,12 @@ check("J 4 saving a test that cannot be prepared returns a plain problem naming 
 try: v4 = TK.validity(tempfile.mkdtemp(prefix="gt_j4_"), TJ4, {}, None, None); okv = isinstance(v4, dict)
 except Exception as ex: okv = False; v4 = repr(ex)
 check("J 4 validation keeps working", okv, v4)
+# K B1: the row of such a test reads as out of date, with a plain line saying why
+_load0 = TK.load; TK.load = lambda td_: {"tests": [same_hash], "unsure": []}
+try: vk = TK.view(tempfile.mkdtemp(prefix="gt_k1_"), TJ4, {}); rk = vk["tests"][0]; okk = rk["status"] == "stale" and "no longer fits the card" in (rk.get("stale_why") or "") and vk["totals"]["stale"] == 1
+except Exception as ex: okk = False; rk = repr(ex)
+finally: TK.load = _load0
+check("K B1 a current test whose input can no longer be prepared shows as out of date in the Tests view, with a line saying its input no longer fits the card", okk, rk)
 # J 5: a note saved together with too few tool tests
 okt = [{"sample": "s1", "expect": {"status": "ok"}}]
 cj5, uj5, ej5 = TK.validate({"c": info}, [dict({"card": "c", "name": "n0"}, **okt[0])], [{"card": "c", "reason": "unsure what an empty file should give"}])

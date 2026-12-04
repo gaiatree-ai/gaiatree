@@ -355,9 +355,14 @@ try:
         seen_i.append((resume, usd))
         if mode_i[0] == "noresult": return [sys.executable, "-c", "import sys; sys.stdin.read(); sys.exit(3)"]
         if resume is None and mode_i[0] == "retrynoresult": return [sys.executable, "-c", "import sys; sys.stdin.read(); sys.exit(3)"]
+        if resume is None and mode_i[0] in ("retrystopped", "retrydeadline"):   # K B2: the retry was started, then stopped (or ran out of time) before any result
+            (sti4 if mode_i[0] == "retrystopped" else sti5)["stopped" if mode_i[0] == "retrystopped" else "deadline"] = True
+            return [sys.executable, "-c", "import sys; sys.stdin.read(); sys.exit(3)"]
         if resume is None: raise OSError("cannot start")
         return [sys.executable, "-c", "import sys, json; sys.stdin.read(); print(json.dumps({'type': 'result', 'is_error': True, 'total_cost_usd': 1.0, 'usage': {'input_tokens': 10, 'output_tokens': 5}, 'num_turns': 2, 'session_id': 's1'})); sys.exit(1)"]
     mode_i = ["noresult"]
+    sti4 = {"turn": "20261204-040407", "proc": None, "working": True, "stopped": False, "message": "x", "role": "build"}
+    sti5 = {"turn": "20261204-040408", "proc": None, "working": True, "stopped": False, "message": "x", "role": "build"}
     try:
         SV.claude_cmd = fake_cmd_i; SV.claude_session = lambda j_: "old"; SV.claude_session_cost = lambda j_: 0.2; SV.claude_save_session = lambda *a: None; SV.claude_limits = lambda cfg: (3, 45)
         sti = {"turn": "20261204-040404", "proc": None, "working": True, "stopped": False, "message": "x", "role": "build"}
@@ -375,9 +380,15 @@ try:
         tfi3 = open(os.path.join(d3, "claude", "turns", sti3["turn"] + ".jsonl"), encoding="utf-8").read()
         check("J 6 a retry that itself ends with no result: the row keeps the first try's known cost (0.80) and says the total could not be read", len(seen_i) == 2 and rowi3.get("cost_unknown") is True and rowi3["is_error"] is True and abs(rowi3["cost"] - 0.8) < 0.001 and "could not be read" in tfi3, (seen_i, rowi3))
         check("J 6 ...a retry that cannot even start still does not say cost_unknown (nothing ran)", rowi2.get("cost_unknown") is None, rowi2)
+        mode_i[0] = "retrystopped"; del seen_i[:]
+        rowi4, resi4 = SV.claude_pass(j3, sti4, "x")
+        check("K B2 a retry that was started and then stopped without a result keeps the first try's cost (0.80) and says cost_unknown", len(seen_i) == 2 and rowi4.get("stopped") is True and rowi4.get("cost_unknown") is True and abs(rowi4["cost"] - 0.8) < 0.001, (seen_i, rowi4))
+        mode_i[0] = "retrydeadline"; del seen_i[:]
+        rowi5, resi5 = SV.claude_pass(j3, sti5, "x")
+        check("K B2 a retry that reached the pass's time limit without a result keeps the first try's cost (0.80) and says cost_unknown", len(seen_i) == 2 and rowi5.get("deadline") is True and rowi5.get("cost_unknown") is True and abs(rowi5["cost"] - 0.8) < 0.001, (seen_i, rowi5))
     finally:
         for k, v in saved_fn.items(): setattr(SV, k, v)
-    for t_ in (sti["turn"], sti2["turn"], sti3["turn"]):
+    for t_ in (sti["turn"], sti2["turn"], sti3["turn"], sti4["turn"], sti5["turn"]):
         for ext in (".jsonl", ".err.txt"):
             try: os.remove(os.path.join(d3, "claude", "turns", t_ + ext))
             except OSError: pass
@@ -737,6 +748,20 @@ try:
     check("I C1 the ledger lock's wait is measured with time.monotonic (no time.time in it)", "t0 = time.monotonic()" in rsrc and "time.monotonic() - t0 > LOCK_WAIT" in rsrc and "time.time() - t0 > LOCK_WAIT" not in rsrc, "")
     check("I C1 a Claude pass's deadline, its timer, its retry check and its seconds use time.monotonic (time.time is not used in the pass)", "time.time()" not in pass_src and pass_src.count("time.monotonic()") >= 4, pass_src.count("time.monotonic()"))
     check("I C2 install.ps1 -NoStart exits non-zero (2) when the model is not on the server, and 0 when it is", re.search(r"if \(\$NoStart\) \{\s*if \(\$modelPresent\) \{[^}]*exit 0 \}[\s\S]*?exit 2", ins) is not None, "")
+    import tempfile as _tf_k, importlib as _il_k
+    check("K B5 install.ps1 says where Ollama keeps its models, and exits non-zero (2) after the dashboard stops when the model was never on the server", ".ollama" + chr(92) + "models" in ins and "OLLAMA_MODELS" in ins and "if (-not $modelPresent) { exit 2 }" in ins.split("--open")[-1], "")
+    gi_k = open(os.path.join(POC, ".gitignore"), encoding="utf-8").read().split()
+    check("K B3 .gitignore lists launch.cmd and settings.local.json", "launch.cmd" in gi_k and "settings.local.json" in gi_k, gi_k)
+    _kd = _tf_k.mkdtemp(prefix="gt_k4_"); _ko = os.environ.get("GAIATREE_SETTINGS")
+    try:
+        json.dump({"model": "m1", "host": "http://h1", "window": 1000}, open(os.path.join(_kd, "settings.json"), "w")); os.environ["GAIATREE_SETTINGS"] = os.path.join(_kd, "settings.json")
+        k0 = R.load_settings()
+        json.dump({"api_key": "local-only", "model": "m2"}, open(os.path.join(_kd, "settings.local.json"), "w")); k1 = R.load_settings()
+        open(os.path.join(_kd, "settings.local.json"), "w").write("not json"); k2 = R.load_settings()
+    finally:
+        if _ko is None: os.environ.pop("GAIATREE_SETTINGS", None)
+        else: os.environ["GAIATREE_SETTINGS"] = _ko
+    check("K B4 settings.local.json beside settings.json is read after it (its values win), and a missing or unreadable file changes nothing", k0["model"] == "m1" and "api_key" not in k0 and k1["model"] == "m2" and k1["api_key"] == "local-only" and k1["host"] == "http://h1" and k1["window"] == 1000 and k2["model"] == "m1", (k0, k1, k2))
     settings = json.load(open(os.path.join(POC, "settings.json"))); import server as _SV10; lim = _SV10.claude_limits(settings); check("10 the settings name a model and host, and the Claude spending and time limits resolve to positive values", settings.get("model") and settings.get("host") and lim[0] > 0 and lim[1] > 0, (settings, lim))
     check("10 the program has the kit and the page", os.path.isfile(os.path.join(POC, "kit", "01_role.md")) and os.path.isfile(os.path.join(POC, "dashboard", "index.html")), "")
     mr = os.path.join(POC, "make_release.py")
