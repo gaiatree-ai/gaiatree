@@ -18,6 +18,7 @@ import treeutil as TU
 import testkit as TK
 import samplekit as SK
 import steps as ST
+import browser as BR
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -451,7 +452,14 @@ def api_watch():
         models = LLM.loaded(R.load_settings())
     except Exception: pass
     cfg = R.load_settings()
-    return {"gpus": gpus, "models": models, "configured": {"model": cfg.get("model"), "runtime": cfg.get("runtime") or "ollama"}}
+    return {"gpus": gpus, "models": models, "configured": {"model": cfg.get("model"), "runtime": cfg.get("runtime") or "ollama"}, "browser": {"line": BR.browser_line(cfg), "found": BR.find_browser(cfg) is not None}}
+
+def do_browser_open(who):
+    """the button Open the GaiaTree browser: starts the program's own browser window on a blank page so the user can sign in. Only the page may ask; no address comes from the request."""
+    if who != "page": return 403, {"error": "Only the user, on the page, can open the browser window."}
+    try: b = BR.open_window(R.load_settings())
+    except BR.BrowserError as e: return 400, {"error": str(e)}
+    return 200, {"opened": b.get("name")}
 
 def api_jobs():
     out = []
@@ -728,14 +736,20 @@ def api_info(j):
     return {"title": T.get("title") or j.id, "start": {"id": T["start"], "label": st["label"]} if st else None, "source": job_source(j), "source_read_only": bool(job_source(j)),
             "model": s.get("model"), "window": win, "budget_per_card": int(bd.get("window") or win), "cards": len(T["blocks"]),
             "addons": [{"id": p.get("id"), "name": p.get("name"), "tokens": p.get("tokens")} for p in T.get("packages") or [] if isinstance(p, dict)], "plan": read_plan(j),
-            "request": job_meta(j).get("request") or "", "allow": (job_meta(j).get("allow") if isinstance(job_meta(j).get("allow"), dict) else {"write": [], "programs": [], "network": False}), **api_info_digest(j)}
+            "request": job_meta(j).get("request") or "", "allow": allow_view(j), **api_info_digest(j)}
+
+def allow_view(j):
+    """the job's grants as the page shows them: the browser part always whole (an invalid one in a hand-edited job.json shows as no sites)"""
+    a = job_meta(j).get("allow"); a = dict(a) if isinstance(a, dict) else {"write": [], "programs": [], "network": False}
+    a["browser"] = BR.browser_grant(a)[0]
+    return a
 
 def api_info_digest(j):
     dg = digest_view(j)
     return {"already_read_from_source": dg, "already_read_note": "Earlier passes on this job already read these files from the source folder (newest first; size in bytes and the first line each has now). You do not need to open one just to find out what it is: open it only when a step needs what is inside."} if dg else {}
 
 def clean_allow(a):
-    """-> (grants, error). The three grants a job's tools may be given: folders they may write in, programs they may start, the network. Nothing is granted unless it is here."""
+    """-> (grants, error). The grants a job may be given: folders its tools may write in, programs they may start, the network, and what the browser step may do (the sites, and four switches with one legal value each in this version). Nothing is granted unless it is here."""
     if not isinstance(a, dict): return None, "Give the grants as an object."
     out = {}
     for k in ("write", "programs"):
@@ -746,6 +760,9 @@ def clean_allow(a):
     n = a.get("network", False)
     if not isinstance(n, bool): return None, "network must be true or false."
     out["network"] = n
+    b, err = BR.clean_browser(a.get("browser"))
+    if err: return None, err
+    out["browser"] = b
     return out, None
 
 def do_grants(j, b):
@@ -864,7 +881,7 @@ def api_check(j):
     try: tools_text = open(os.path.join(j.tools, "tools.py"), encoding="utf-8").read()
     except Exception: tools_text = ""
     ran = {e.get("card") for rid in list_run_ids(j) for e in read_events(j, rid) if e.get("card")}
-    r = TU.check_tree(T, tools_text, win, int(bd.get("window") or win), ran)
+    r = TU.check_tree(T, tools_text, win, int(bd.get("window") or win), ran, browser_sites=BR.browser_grant(job_meta(j).get("allow"))[0]["sites"])
     r["not_run_yet"] = [b["id"] for b in T["blocks"] if R.card_kind(b) == "tool" and b["id"] not in ran]
     sp, sw = TK.sample_problems(T, job_dir(j), {t["name"] for t in tool_list(j)})
     r["problems"] += sp; r["warnings"] += sw
@@ -2326,6 +2343,7 @@ class H(BaseHTTPRequestHandler):
             path = self.path.split("?")[0]
             if path == "/api/scan": code, obj = do_scan(body); return self.send(code, obj)
             if path == "/api/browse": code, obj = do_browse(body); return self.send(code, obj)
+            if path == "/api/browser/open": code, obj = do_browser_open(self.who()); return self.send(code, obj)
             if path == "/api/jobs": code, obj = do_create_job(body); return self.send(code, obj)
             if path == "/api/loops": code, obj = do_loop_create(body); return self.send(code, obj)
             m = re.match(r"^/api/loops/([A-Za-z0-9._-]+)(/run|/delete)?$", path)

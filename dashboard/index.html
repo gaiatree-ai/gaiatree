@@ -705,10 +705,10 @@ function workingNode(label) {
 }
 var GRANTLINE = "";
 function grantsText(line) {
-  var m = /^GRANTS:\s*write only in (.*?) \| programs: (.*?) \| network: (yes|no)/.exec(line);
+  var m = /^GRANTS:\s*write only in (.*?) \| programs: (.*?) \| network: (yes|no)(?: \| browser: (.*?))?(?: \(|$)/.exec(line);
   if (!m) return "What the tools may do: " + line.slice(7).slice(0, 200);
   var items = m[1].split(", "), extra = items.slice(2), progs = m[2] === "none" ? "" : m[2];
-  return "Tools may write only in this job's work folder" + (extra.length ? " and in " + extra.join(", ") : "") + ". " + (progs ? "May start: " + progs + "." : "No programs.") + " " + (m[3] === "yes" ? "Network allowed." : "No network.");
+  return "Tools may write only in this job's work folder" + (extra.length ? " and in " + extra.join(", ") : "") + ". " + (progs ? "May start: " + progs + "." : "No programs.") + " " + (m[3] === "yes" ? "Network allowed." : "No network.") + (m[4] ? " Browser: " + m[4] + "." : "");
 }
 function runBlocks() { return arr((S.runTree || S.tree || {}).blocks); }   // the run's own pinned copy of the cards when it has one
 function workLabel(v) {
@@ -1036,7 +1036,7 @@ function renderGrants() {
   var box = clear($("screen")), j = S.jobs.filter(function (x) { return x.id === S.job; })[0], title = j ? j.title : S.job;
   box.appendChild(h("h2", { text: "What this job's tools may do" }));
   box.appendChild(h("div", { class: "mute", text: "A job's tools can write only inside the job's own work folder, start no other programs and use no network, unless you grant it here. Claude cannot change this; only you can, on this page." }));
-  if (!S.grants) { box.appendChild(h("div", { class: "mute", text: "Loading..." })); japi("info").then(function (r) { S.grants = r.allow || { write: [], programs: [], network: false }; if (S.screen === "grants") renderGrants(); }).catch(function (e) { if (!e.stale) note(e.message); }); return; }
+  if (!S.grants) { box.appendChild(h("div", { class: "mute", text: "Loading..." })); japi("info").then(function (r) { S.grants = r.allow || { write: [], programs: [], network: false, browser: { sites: [] } }; if (S.screen === "grants") renderGrants(); }).catch(function (e) { if (!e.stale) note(e.message); }); return; }
   var g = S.grants;
   var wr = h("textarea", { rows: "3", "aria-label": "Folders the tools may write in", placeholder: "One full folder path per line. Empty: none." }); wr.value = arr(g.write).join(NL);
   var pr = h("textarea", { rows: "3", "aria-label": "Programs the tools may start", placeholder: "One program name per line. Empty: none." }); pr.value = arr(g.programs).join(NL);
@@ -1044,11 +1044,25 @@ function renderGrants() {
   box.appendChild(h("label", { class: "fld" }, h("span", { class: "lbl", text: "Folders they may write in (besides the work folder)" }), wr));
   box.appendChild(h("label", { class: "fld" }, h("span", { class: "lbl", text: "Programs they may start" }), pr));
   box.appendChild(h("label", { class: "pitem" }, nw, h("span", { text: "They may use the network (without this, a tool cannot reach any address, the local model server included; the engine's own model calls are not affected)" })));
+  box.appendChild(h("h3", { text: "What this job may do in the browser" }));
+  box.appendChild(h("div", { class: "mute", text: "The web step reads pages in a browser window of its own, where you sign in yourself. Only you can change this; Claude cannot." }));
+  var bw = h("textarea", { rows: "3", "aria-label": "Sites this job may open in the browser", placeholder: "One site name per line, such as example.org (it covers its subdomains). Empty: none." }); bw.value = arr((g.browser || {}).sites).join(NL);
+  box.appendChild(h("label", { class: "fld" }, h("span", { class: "lbl", text: "Sites this job may open in the browser" }), bw));
+  [["Read only", true, ""], ["May click and type", false, "in a later version"], ["May submit or send", false, "in a later version"], ["May sign in for you", false, "never in this version: the step stops and asks you to sign in yourself"]].forEach(function (x) {
+    var cb = h("input", { type: "checkbox", "aria-label": x[0] }); cb.checked = x[1]; cb.disabled = true;
+    box.appendChild(h("label", { class: "pitem" }, cb, h("span", { text: x[0] }), x[2] ? h("small", { class: "mute", text: "(" + x[2] + ")" }) : null));
+  });
+  var out2 = h("div", { class: "lerr" });
+  box.appendChild(h("button", { class: "btn", style: "align-self:flex-start", text: "Open the GaiaTree browser", onclick: function () {
+    out2.textContent = "Opening...";
+    api("/api/browser/open", {}).then(function (r) { out2.textContent = "Opened " + (r.opened || "the browser") + ". Sign in to your sites in that window, then come back."; }).catch(function (e) { out2.textContent = e.message; });
+  } }));
+  box.appendChild(out2);
   var out = h("div", { class: "lerr" });
   box.appendChild(h("button", { class: "btn go", style: "align-self:flex-start", text: "Save what the tools may do", onclick: function () {
     var lines = function (t) { return t.value.split(NL).map(function (x) { return x.trim(); }).filter(function (x) { return x; }); };
-    var next = { write: lines(wr), programs: lines(pr), network: nw.checked };
-    if (!window.confirm('Change what the tools of the job "' + title + '" may do?' + NL + NL + "Write in: " + (next.write.join(", ") || "nothing extra") + NL + "Start: " + (next.programs.join(", ") || "no programs") + NL + "Network: " + (next.network ? "allowed" : "not allowed"))) return;
+    var next = { write: lines(wr), programs: lines(pr), network: nw.checked, browser: { sites: lines(bw), read_only: true, click_type: false, submit: false, sign_in: false } };
+    if (!window.confirm('Change what the tools of the job "' + title + '" may do?' + NL + NL + "Write in: " + (next.write.join(", ") || "nothing extra") + NL + "Start: " + (next.programs.join(", ") || "no programs") + NL + "Network: " + (next.network ? "allowed" : "not allowed") + NL + "Browser (read only), sites: " + (next.browser.sites.join(", ") || "none"))) return;
     japi("grants", { allow: next, confirm: title }).then(function (r) { S.grants = r.allow; out.textContent = "Saved."; }).catch(function (e) { if (!e.stale) out.textContent = e.message; });
   } }));
   box.appendChild(out);
@@ -1168,6 +1182,7 @@ function renderComp() {
   var g = w.gpus[0];
   c.appendChild(h("div", null, "Graphics card: ", h("b", { text: g ? Math.round(g.used_mb) + " of " + Math.round(g.total_mb) + " MB used" : "not reported" })));
   if (g) c.appendChild(h("div", { class: "mute", text: g.name }));
+  c.appendChild(h("div", null, (w.browser && w.browser.line) || "Browser for web pages: checking"));
   c.appendChild(readyNode());
 }
 function pollWatch() { api("/api/watch").then(function (w) { S.watch = w; renderComp(); if (S.tab === "watch") renderWatch(); }).catch(function () {}); }

@@ -26,6 +26,7 @@ sys.path.insert(0, HERE)
 import assemble as A
 import llm as LLM
 import steps as ST
+import browser as BR
 
 DEFAULTS = {"model": "qwen3.5:9b-q4_K_M", "host": "http://127.0.0.1:11434", "window": 4096, "max_steps": 200}
 
@@ -242,8 +243,9 @@ def install_guard(job_dir, run_dir, cfg, allow, extra_work=()):
     if not hasattr(sys, "_gaiatree_guard"):
         sys.addaudithook(_audit); sys._gaiatree_guard = True
         _wrap_sqlite()
-    return "GRANTS: write only in %s | programs: %s | network: %s (only the engine's own model calls, to %s, are outside the guard)" % (
-        ", ".join([os.path.join(job_dir, "work")] + list(extra_work) + gw), ", ".join(sorted(progs)) or "none", "yes" if net else "no", cfg["host"])
+    bg, _bp = BR.browser_grant(allow)
+    return "GRANTS: write only in %s | programs: %s | network: %s | browser: %s (only the engine's own model calls, to %s, and the browser step's own page reads are outside the guard)" % (
+        ", ".join([os.path.join(job_dir, "work")] + list(extra_work) + gw), ", ".join(sorted(progs)) or "none", "yes" if net else "no", BR.browser_text(bg), cfg["host"])
 
 # ---------- the revision a run is pinned to
 def _sha(b): return hashlib.sha256(b).hexdigest()
@@ -356,6 +358,7 @@ def intersect_allow(snap, cur, job_dir):
         for c in cw:
             keep = w if _under(root(w), [c]) else c if _under(c, [root(w)]) else None
             if keep is not None and (_canon(keep) or keep) not in seen: seen.add(_canon(keep) or keep); out["write"].append(keep)
+    out["browser"] = BR.narrow_browser(snap.get("browser"), cur.get("browser"))   # the sites both cover, and for each switch the more careful value
     return out
 
 def control_free(s):
@@ -464,9 +467,10 @@ def skip_honored(S, card, slot):
     """a skip counts only for a slot that is optional on this card"""
     return slot.get("optional") is True and skip_listed(S, card["id"], slot["name"])
 
-def step_ctx(job_dir, run_dir, card_id, state):
-    """what a ready-made step (steps.py) is given besides its slots and settings"""
-    return {"job_dir": job_dir, "run_dir": run_dir, "card": card_id, "state": state, "io": engine_io, "lock": ledger_lock, "append": append_line}
+def step_ctx(job_dir, run_dir, card_id, state, allow=None, cfg=None, sandbox=None):
+    """what a ready-made step (steps.py) is given besides its slots and settings. allow: the grants of this run (the browser step reads its sites); cfg: the settings; sandbox: the folder of a tool test (no browser is opened then)"""
+    return {"job_dir": job_dir, "run_dir": run_dir, "card": card_id, "state": state, "io": engine_io, "lock": ledger_lock, "append": append_line,
+            "browser": BR.browser_grant(allow)[0], "settings": cfg or {}, "sandbox": sandbox}
 
 def main():
     ap = argparse.ArgumentParser()
@@ -749,7 +753,7 @@ def main():
                 if ST.known(name):   # a ready-made step: its settings are checked before anything starts, and it never takes a function from tools.py
                     bad = ST.run_problems(card)
                     if bad: stop_here(card, "the ready-made step %s cannot run: %s" % (name, "; ".join(bad))); continue
-                    fn = lambda sl, card=card, name=name: ST.run(name, sl, card.get("set"), step_ctx(job_dir, run_dir, card["id"], S.setdefault("steps", {}).setdefault(card["id"], {})))
+                    fn = lambda sl, card=card, name=name: ST.run(name, sl, card.get("set"), step_ctx(job_dir, run_dir, card["id"], S.setdefault("steps", {}).setdefault(card["id"], {}), allow=allow, cfg=cfg))
                 if fn is None:
                     stop_here(card, "this card is not written yet (no tool function%s)" % (" named " + name if name else "")); continue
                 vin = slot_values(card)
@@ -904,7 +908,7 @@ def tool_test(a, cfg):
         if esc: raise ValueError("the slot%s %s hold%s a path outside the sandbox, so the tool was not run" % ("" if len(esc) == 1 else "s", ", ".join(esc), "s" if len(esc) == 1 else ""))
         install_guard(S, os.path.join(S, "_run"), cfg, {}, extra_work=work_folders(T, S))
         mod = load_tools(tp, src) if src is not None else None; fn = getattr(mod, name, None) if name else None
-        if ST.known(name): fn = lambda sl: ST.run(name, sl, card.get("set"), step_ctx(S, os.path.join(S, "_run"), card["id"], {}))
+        if ST.known(name): fn = lambda sl: ST.run(name, sl, card.get("set"), step_ctx(S, os.path.join(S, "_run"), card["id"], {}, cfg=cfg, sandbox=S))
         if fn is None: res["raised"] = {"type": "NoTool", "message": "tools.py has no function named %s" % name, "where": "", "blocked": False}
         else:
             del BLOCKS[:]

@@ -1,12 +1,12 @@
 # One command for the whole test run: python tests/run_all.py
 # Starts a dashboard for each script that needs one, on its own free port (never 8940 or another port the program or a model server uses)
-# with its own temp jobs folder, runs the three scripts, prints one totals line per script and a final line, then stops the dashboard and removes its temp folders.
+# with its own temp jobs folder, runs the scripts, prints one totals line per script and a final line, then stops the dashboard and removes its temp folders.
 # Exit code 0 only if nothing failed. Checks that need a local model server are skipped, and counted separately, when none answers.
 import os, re, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _gt
 
-SCRIPTS = ("test_engine.py", "test_dashboard.py", "test_tooltests.py", "test_fills.py", "test_steps.py")
+SCRIPTS = ("test_engine.py", "test_dashboard.py", "test_tooltests.py", "test_fills.py", "test_steps.py", "test_browser.py")
 NEEDS_DASHBOARD = ("test_dashboard.py", "test_tooltests.py", "test_steps.py")
 TOTALS = re.compile(r"^(\d+) checks, (\d+) passed, (\d+) failed, (\d+) skipped\s*$", re.M)
 

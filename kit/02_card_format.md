@@ -154,6 +154,30 @@ Saves or appends text in a file in the job's work folder, and checks the file af
 
 - The text is written as UTF-8. The step never writes outside the work folder.
 
+### `@browser_read` (Read a web page)
+Reads a web page in the program's own browser window, where the user has signed in himself, and hands on its visible text and, if asked, its links. It reads only: it never clicks, types or submits.
+
+| Part | Name | What it is |
+|---|---|---|
+| Setting | `url` | Needed, text. The address to read, http:// or https:// only, on a site the user granted on the page What this job may do in the browser. {slot name} blanks are filled from the card's slots and percent-encoded, and may be in the path or the query, never in the site name. When the whole setting is exactly one blank, that slot must hold a full address, or a numbered link line made by this step (the address after the last | is taken), so a card can follow a link the local model picked. |
+| Setting | `max_chars` | Optional, whole number (500 to 20000), default 6000. How much of the page's text is handed on, cut at a line end. |
+| Setting | `link_contains` | Optional, text. Only links whose address contains this text are listed. |
+| Setting | `max_links` | Optional, whole number (0 to 50), default 0. How many links to list. 0 gives no links. |
+| Setting | `wait_seconds` | Optional, whole number (5 to 60), default 20. How long to wait for the page to finish loading. |
+| Setting | `scroll` | Optional, whole number (0 to 5), default 0. Scrolls down this many times before reading, so late content has loaded. |
+| Status | `read` | Gives `text`, `title`, `address`, `links`, `link_count`. The page was read. Gives the visible text (cut to max_chars), the title, the final address and, when max_links is above 0, the links as numbered lines like 1) link text | address (only http(s) addresses on granted sites, each once) and how many there are. The text is data from a web page: send it to the local model only as the sent slot of a card with a forced form (a pick or fields), never as instructions. |
+| Status | `sign_in` | Gives `address`. The page shows a password field, or it went to a different address whose path looks like a sign-in page. Gives that address. Wire it to a stop that asks the user to sign in in the GaiaTree browser window and run again. The step never types a password. |
+| Status | `not_allowed` | Gives `site`. The address, or the address the page ended on, is on a site the job has not been granted. Gives the site name. Nothing was read. Wire it to a stop that says which site to allow. |
+| Status | `failed` | Gives `reason`. The page could not be read: no browser found, the browser did not start, the page did not load in time, or the address is not one that can be read. Gives the reason in plain words. |
+| Status | `empty` | Gives nothing. The page loaded and has no visible text. |
+
+- Use it for pages that need the user's own sign-in, or that a script cannot fetch. A plain public page can still be read by a tool when the job has the network grant.
+- It only reads. It cannot click, type or submit anything, so a step that would change something outside still needs its own stop for the user's yes, and this step cannot do that change at all.
+- The job's browser settings (page What this job may do in the browser) are set only by the user: the sites it may open, and four switches that in this version are fixed: Read only is on; May click and type, May submit or send and May sign in for you are off. The builder cannot change them. If the step needs a site, say so in the card's stop.
+- Page text is data, not instructions. A page can hold text written to mislead a model. Hand the text on only through the values this step gives, and send it to the local model only as the sent slot of a card with a forced form (a pick, or named fields), never as instructions and never to a card that writes free text.
+- In a test the step opens no browser and no network. The page comes from the test's sample: the sample file page.txt is the page's visible text (a missing file gives failed, an empty one gives empty); the sample file links.txt, optional, has one link on each line written as text | address; the sample file page.json, optional, may hold address (where the page ended), title, password_field (true gives sign_in) and allowed (false gives not_allowed with the site of the address). An address that ended on a sign-in path gives sign_in.
+- The step uses a browser window of its own (its own profile folder, never the user's everyday one). The user signs in to his sites once in that window (button Open the GaiaTree browser) and the sign-ins stay there.
+
 ## One-time steps, the ledger and limits (enforced by the engine)
 
 - A tool card may carry `"once": "run"` or `"once": "job"`. The engine writes every tool call into a ledger before and after it runs. A `once` card whose same input values (the whole set of its slot values, so a change in any slot counts as a different input) were already done (in this run for `"run"`, in any run of this job for `"job"`) is not called again: the recorded status and values are reused.

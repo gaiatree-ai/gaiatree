@@ -260,7 +260,7 @@ def means_missing(ws):
 
 SAVED_WITH_MEANS = "claude-2"   # the editedBy mark of a card saved through the builder's save_card or save_cards from the version that asks every tool wire for its means
 
-def check_tree(T, tools_text, window, budget, ran_ids):
+def check_tree(T, tools_text, window, budget, ran_ids, browser_sites=None):
     """-> {problems, warnings, notes, summary}. Runs nothing. ran_ids: card ids that appear in the job's log book."""
     P, W, N = [], [], []
     blocks = [b for b in T.get("blocks") or [] if isinstance(b, dict)]
@@ -327,6 +327,8 @@ def check_tree(T, tools_text, window, budget, ran_ids):
             if once in ("run", "job") and bid in no_stop: W.append('%s acts once ("once": "%s") with no stop before it: a route reaches it without passing a stop that asks the user. Put a stop (gate) before it, or say why none is needed.' % (name(b), once))
             if tn and tn.startswith(ST.PREFIX):   # a ready-made step: its settings, slots and wires are checked against the table in steps.py
                 for p_ in ST.card_problems(b): P.append("%s: %s." % (name(b), p_))
+                if ST.known(tn) and ST.spec_of(tn).get("warn"):
+                    for w_ in ST.spec_of(tn)["warn"](b, browser_sites): W.append("%s: %s." % (name(b), w_))
                 if ST.known(tn): handed = set(b.get("gives") or []) | ST.value_keys(tn)
                 if tn == "@each":
                     mi = (b.get("set") if isinstance(b.get("set"), dict) else {}).get("max_items", 20); back = back_path_cards(adj, byid, b); lim = int(R.load_settings().get("max_steps") or 200)

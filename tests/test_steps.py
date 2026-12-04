@@ -40,22 +40,23 @@ def call(name, slots, settings, ctx): return ST.run(name, slots, settings, ctx)
 
 # ======================================================== 1. the table, the kit and the code's own limits
 src_steps = open(os.path.join(POC, "steps.py"), encoding="utf-8").read()
-check("1 the ready-made steps are check_text, each and save_text", list(ST.STEPS) == ["check_text", "each", "save_text"], list(ST.STEPS))
-check("1 every step declares slots, settings and statuses, each with a plain line", all(v["slots"] and v["settings"] and v["statuses"] and v["line"] and all(x["line"] for x in v["slots"] + v["settings"] + v["statuses"]) for v in ST.STEPS.values()))
+check("1 the ready-made steps are check_text, each, save_text and browser_read", list(ST.STEPS) == ["check_text", "each", "save_text", "browser_read"], list(ST.STEPS))
+check("1 every step declares settings and statuses (and slots, except the web step, whose slots are the blanks of its address), each with a plain line", all((v["slots"] or v is ST.STEPS["browser_read"]) and v["settings"] and v["statuses"] and v["line"] and all(x["line"] for x in v["slots"] + v["settings"] + v["statuses"]) for v in ST.STEPS.values()))
 check("1 every setting has a label, a known type and (for a choice) its choices", all(s["label"] and s["type"] in ("count", "text", "raw", "texts", "flag", "choice") and (s["type"] != "choice" or s["choices"]) for v in ST.STEPS.values() for s in v["settings"]))
 check("1 the names the program keeps for itself match the engine's list (they cannot drift)", ST.RESERVED == R.CONTROL_NAMES, (ST.RESERVED ^ R.CONTROL_NAMES))
 import ast
 imports = {n.names[0].name.split(".")[0] for n in ast.walk(ast.parse(src_steps)) if isinstance(n, ast.Import)} | {n.module for n in ast.walk(ast.parse(src_steps)) if isinstance(n, ast.ImportFrom)}
-check("1 steps.py uses the standard library only", imports <= {"datetime", "hashlib", "json", "os", "re"}, imports)
+check("1 steps.py uses the standard library only", imports <= {"datetime", "hashlib", "json", "os", "re", "urllib", "browser"}, imports)
 check("1 steps.py has no em or en dash", "\u2014" not in src_steps and "\u2013" not in src_steps)
 k2 = open(os.path.join(POC, "kit", "02_card_format.md"), encoding="utf-8").read(); k3 = open(os.path.join(POC, "kit", "03_building.md"), encoding="utf-8").read()
 check("1 the kit's tables are the ones the table in steps.py makes (kit_markdown), so the two cannot drift", ST.kit_markdown() in k2 and "## Ready-made steps" in k2)
+check("1 the kit still has its other sections after the tables (one-time steps, the ledger and limits; the form checks; what the tests see)", all(h in k2 for h in ("## One-time steps, the ledger and limits (enforced by the engine)", "## What the engine does", "## What the tests see")) and k2.index("## One-time steps") > k2.index(ST.kit_markdown()[:60]) and "done_by_user" in k2 and "max_steps" in k2, "")
 check("1 every setting, status and slot name of every step is in the kit text", all(("`%s`" % x["name"]) in k2 for v in ST.STEPS.values() for x in v["slots"] + v["settings"] + v["statuses"]))
 check("1 the building kit points to the ready-made steps before writing a tool, and for the hard rules, a list and saving text", all(x in k3 for x in ("@check_text", "@each", "@save_text", "see whether a ready-made step does it", "A ready-made step needs no samples", "a rule the settings cannot express", "`gave_up`")), "")
 check("1 the kit still says a write card is never revisited without a counter and a limit", "never revisited without a counter and a fixed limit" in k3)
 check("1 the new kit words give no example job and no dash", not re.search(r"order sheet|plant|shipping label|\bdating\b|\bcar upkeep\b", k2 + k3, re.I) and "\u2014" not in k2 + k3 and "\u2013" not in k2 + k3)
 cat = ST.catalog()
-check("1 the builder's list is made from the same table", [c["name"] for c in cat] == ["@check_text", "@each", "@save_text"] and all(c["settings"] and c["statuses"] for c in cat))
+check("1 the builder's list is made from the same table", [c["name"] for c in cat] == ["@check_text", "@each", "@save_text", "@browser_read"] and all(c["settings"] and c["statuses"] for c in cat))
 
 # ======================================================== 2. @check_text on its own
 J2 = new_dir("c2")
@@ -236,7 +237,7 @@ r = probs([ok_chk()])
 check("5 a well-made check_text card has no problem and no warning", r["problems"] == [] and r["warnings"] == [], r)
 def has(r, *words): return any(all(w in p for w in words) for p in r["problems"])
 c = ok_chk(); c["tool"]["name"] = "@check_txt"; r = probs([c])
-check("5 an unknown @ name is named, with the real ones", has(r, "@check_txt", "does not exist", "@check_text", "@each", "@save_text"), r["problems"])
+check("5 an unknown @ name is named, with the real ones", has(r, "@check_txt", "does not exist", "@check_text", "@each", "@save_text", "@browser_read"), r["problems"])
 c = ok_chk(); c["set"] = {"max_wrds": 3}; r = probs([c]); check("5 an unknown setting is named, with the real ones", has(r, '"max_wrds"', "not one of this step", "max_words"), r["problems"])
 c = ok_chk(); c["set"] = {"max_words": "5"}; r = probs([c]); check("5 a setting of the wrong type is named", has(r, "max_words must be a whole number"), r["problems"])
 c = card("sv", "@save_text", [W("@end", "saved"), W("@end", "exists"), W("@end", "bad_name"), W("@end", "empty")], [frm("Text", "in", "you"), fixed("Work folder", "work")], {"mode": "new"})
@@ -442,7 +443,7 @@ json.dump(T8, open(os.path.join(d8, "tree.json"), "w"), indent=1); json.dump({"c
 s, ck = api("GET", jp(J8, "check")); check("8 check_job: a job of only ready-made cards, no tools.py, is clean", s == 200 and ck["problems"] == [], ck)
 s, cd = api("GET", jp(J8, "cards")); cm = {c["id"]: c for c in cd["cards"]}
 check("8 the cards reply says each ready-made card is written, and describes it in plain words with its settings", all(cm[i]["written"] for i in ("chk", "each", "sv")) and cm["chk"]["ready"]["title"] == "Check text" and cm["chk"]["ready"]["settings"] == [{"label": "Most words", "value": "5"}] and cm["each"]["ready"]["settings"] == [], cm["chk"])
-check("8 the cards reply lists the ready-made steps for the builder, from the table", [x["name"] for x in cd["ready_steps"]] == ["@check_text", "@each", "@save_text"] and "settings" in cd["ready_steps"][0])
+check("8 the cards reply lists the ready-made steps for the builder, from the table", [x["name"] for x in cd["ready_steps"]] == ["@check_text", "@each", "@save_text", "@browser_read"] and "settings" in cd["ready_steps"][0])
 s, tg = api("GET", jp(J8, "tests/targets"), claude=True)
 check("8 the test writer's targets hold none of the ready-made cards", s == 200 and not json.dumps(tg).count('"chk"') and not json.dumps(tg).count('"sv"'), tg)
 s, tv = api("GET", jp(J8, "tests")); check("8 the Tests tab data: one smoke test for each, a ready_cards list saying what covers them", s == 200 and len(tv["tests"]) == 3 and len(tv["ready_cards"]) == 3 and tv["validity"]["state"] == "not_validated", tv["validity"])
@@ -456,7 +457,7 @@ s, v9 = api("GET", jp(J8, "validity")); check("8 ...and the job is not validated
 import claude_tools as CT
 CT.ARGS = types.SimpleNamespace(job=J8, port=PORT, role="build"); os.environ["GAIATREE_TOKEN"] = TOKEN
 out = json.loads(CT.list_cards({}))
-check("8 the builder's list_cards says which ready-made steps there are and how to use them", [x["name"] for x in out["ready_steps"]] == ["@check_text", "@each", "@save_text"] and "kit part" in out["ready_steps_note"] and all(x["line"] for x in out["ready_steps"]), out.get("ready_steps"))
+check("8 the builder's list_cards says which ready-made steps there are and how to use them", [x["name"] for x in out["ready_steps"]] == ["@check_text", "@each", "@save_text", "@browser_read"] and "kit part" in out["ready_steps_note"] and all(x["line"] for x in out["ready_steps"]), out.get("ready_steps"))
 shutil.rmtree(d8, ignore_errors=True)
 
 # ======================================================== 9. the page
