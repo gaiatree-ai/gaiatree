@@ -1067,6 +1067,11 @@ def tail_text(path, n=4096):
         with open(path, "rb") as f: f.seek(max(0, os.path.getsize(path) - n)); return f.read().decode("utf-8", "replace")
     except OSError: return ""
 
+def known_cost(r):
+    """the total cost a Claude result reports, when it is a real number of 0 or more; else None (what that try cost cannot be read)"""
+    c = r.get("total_cost_usd") if isinstance(r, dict) else None
+    return c if isinstance(c, (int, float)) and not isinstance(c, bool) and c == c and c not in (float("inf"), float("-inf")) and c >= 0 else None
+
 def claude_pass(j, st, message):
     """one pass, run to its end in the calling thread: streams Claude's lines into the turn file, keeps the session id, logs the pass.
     st: turn id, role (build, fix or tests), dir (where the turn file goes), stopped, auto. Returns (pass row, result)."""
@@ -1115,21 +1120,27 @@ def claude_pass(j, st, message):
         put({"type": "gaiatree_start", "message": message, "t": datetime.now().isoformat(timespec="seconds")})
         sid = claude_session(j) if own_session else None; base = claude_session_cost(j) if sid else 0
         result, rc = once(sid)
-        if result is None and rc != 0 and not st["stopped"] and not st.get("deadline"):   # no result at all: what this try cost cannot be read, so it is never retried (a retry would get a fresh spending allowance)
+        if result is None:   # no result at all (it ended, was stopped or ran out of time): what this try cost cannot be read, so it is never retried (a retry would get a fresh spending allowance)
             st["cost_unknown"] = True
-            try: put({"type": "gaiatree_error", "text": "Claude ended without a result, so what this pass cost could not be read. The pass was not retried."})
-            except Exception: pass
-        if sid and not st["stopped"] and not st.get("deadline") and not hit_cap(result) and result and result.get("is_error"):
+            if not st["stopped"] and not st.get("deadline"):
+                try: put({"type": "gaiatree_error", "text": "Claude ended without a result, so what this pass cost could not be read. The pass was not retried."})
+                except Exception: pass
+        elif known_cost(result) is None:   # a result with no readable cost (missing, not a number, below zero): the same rule, so an error here is never retried with a fresh allowance
+            st["cost_unknown"] = True
+            if result.get("is_error") and not st["stopped"] and not st.get("deadline"):
+                try: put({"type": "gaiatree_error", "text": "Claude reported an error without a cost, so what this pass cost could not be read. The pass was not retried."})
+                except Exception: pass
+        if sid and not st["stopped"] and not st.get("deadline") and not hit_cap(result) and result and result.get("is_error") and known_cost(result) is not None:
             put({"type": "gaiatree_retry", "text": "The earlier conversation could not be continued, so this is a new conversation."})
             first = result; first_cost = max(0, ((first or {}).get("total_cost_usd") or 0) - base); left = lim_usd - first_cost
             if time.monotonic() < deadline_at and left > 0: claude_save_session(j, None); base = 0; result = None; result, rc = once(None, round(left, 6))   # the new conversation gets only what is left of the pass's time and money; each try keeps its own record (a retry that cannot start leaves the first try counted once, in first)
             else: first = None   # nothing is left, so the pass ends with this result
-            if first is not None and result is None:   # the new conversation was started and ended with no result (finished, stopped or out of time): the first try's cost is recorded, and the total cannot be read
+            if first is not None and known_cost(result) is None:   # the new conversation was started and ended with no result (finished, stopped or out of time) or with no readable cost: the first try's cost is recorded, and the total cannot be read
                 st["cost_unknown"] = True
             if first is not None and result is None and not st["stopped"] and not st.get("deadline"):
                 try: put({"type": "gaiatree_error", "text": "The new conversation ended without a result, so the total cost of this pass could not be read. Only the first try's cost is counted."})
                 except Exception: pass
-        if own_session and result and (not result.get("is_error") or hit_cap(result)) and result.get("session_id"): claude_save_session(j, result["session_id"], result.get("total_cost_usd") or 0)
+        if own_session and result and (not result.get("is_error") or hit_cap(result)) and result.get("session_id"): claude_save_session(j, result["session_id"], known_cost(result) or 0)
     except Exception as ex:
         try: put({"type": "gaiatree_error", "text": "%s: %s" % (type(ex).__name__, ex)})
         except Exception: pass
@@ -1138,10 +1149,10 @@ def claude_pass(j, st, message):
             u = (result or {}).get("usage") or {}; u0 = (first or {}).get("usage") or {}   # first: the earlier try of a pass that started a new conversation; its tokens and cost count too
             row = {"t": datetime.now().isoformat(timespec="seconds"), "turn": tid, "role": role, "message": st["message"][:200], "model": R.load_settings().get("claude_model") or "default",
                    "num_turns": ((result or {}).get("num_turns") or 0) + ((first or {}).get("num_turns") or 0) or None, "seconds": round(time.monotonic() - t0, 1), "in": (u.get("input_tokens") or 0) + (u0.get("input_tokens") or 0), "cache_new": (u.get("cache_creation_input_tokens") or 0) + (u0.get("cache_creation_input_tokens") or 0),
-                   "cache_read": (u.get("cache_read_input_tokens") or 0) + (u0.get("cache_read_input_tokens") or 0), "out": (u.get("output_tokens") or 0) + (u0.get("output_tokens") or 0), "cost": round(max(0, ((result or {}).get("total_cost_usd") or 0) - base) + (first_cost if first else 0), 6),
+                   "cache_read": (u.get("cache_read_input_tokens") or 0) + (u0.get("cache_read_input_tokens") or 0), "out": (u.get("output_tokens") or 0) + (u0.get("output_tokens") or 0), "cost": round(max(0, (known_cost(result) or 0) - base) + (first_cost if first else 0), 6),
                    "is_error": bool(st["stopped"] or result is None or result.get("is_error"))}
             if st["stopped"]: row["stopped"] = True
-            if st.get("cost_unknown"): row["cost_unknown"] = True; row["is_error"] = True
+            if st.get("cost_unknown"): row["cost_unknown"] = True; row["is_error"] = bool(row["is_error"] or result is None or first is not None)   # the cost shown is then only what could be read
             if st.get("deadline"):
                 row["deadline"] = True; row["is_error"] = True
                 try: put({"type": "gaiatree_error", "text": "This pass was stopped after %s minutes, the limit (claude_max_minutes in settings.json)." % claude_limits(R.load_settings())[1]})

@@ -42,7 +42,7 @@ Small local models invent facts when you hand them a whole job, but they pass na
 | Qwen 3.5 4B | Ollama | processor only, 4 threads | 69 | 3.5 / 3.9 | 3.2 GB RAM |
 | Qwen 3.5 2B | Ollama | processor only, 20 threads | 59 | 2.1 / 1.8 | 2.4 GB RAM |
 
-Measured December 4, 2026 on one desktop (Intel i7-12700KF, 64 GB RAM). Processor-only times moved by about 30 percent between passes, because the machine was doing other work (the four-thread rows are clean reruns). Times are the median per test. They leave out the time to load the model and include up to three tries at an answer.
+Measured December 4, 2026 on one desktop (Intel i7-12700KF, 64 GB RAM). Processor-only timings were noisy, because the machine was doing other work; the four-thread rows are clean reruns. Times are the median per test. They leave out the time to load the model and include up to three tries at an answer.
 
 **No graphics card and 16 GB of RAM:** the 4B (3.2 GB) and the 9B (6.2 GB) should both fit. We did not run on a 16 GB PC: the fit comes from memory use measured on this 64 GB PC. Held to 4 processor threads, a card takes about 3.5 to 6.5 seconds, so a job should run in minutes where a graphics card takes seconds (job times are estimates from the per-card times). The 9B kept its accuracy on the processor (74 of 75). The 4B passed 69 to 70. The 2B passed 59 and got 10 of 26 picks wrong on the graphics card and 11 of 26 on the processor, so the 4B is the smallest model we would run a job on.
 

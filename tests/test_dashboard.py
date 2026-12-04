@@ -354,6 +354,13 @@ try:
     def fake_cmd_i(j_, resume, usd=None):
         seen_i.append((resume, usd))
         if mode_i[0] == "noresult": return [sys.executable, "-c", "import sys; sys.stdin.read(); sys.exit(3)"]
+        if mode_i[0] == "errnocost":   # recheck: an error result that reports no cost at all
+            return [sys.executable, "-c", "import sys, json; sys.stdin.read(); print(json.dumps({'type': 'result', 'is_error': True, 'usage': {'input_tokens': 10, 'output_tokens': 5}, 'num_turns': 2, 'session_id': 's1'})); sys.exit(1)"]
+        if mode_i[0] == "errbadcost":   # recheck: an error result whose cost is not a real number of 0 or more
+            return [sys.executable, "-c", "import sys, json; sys.stdin.read(); print(json.dumps({'type': 'result', 'is_error': True, 'total_cost_usd': -1, 'usage': {'input_tokens': 10, 'output_tokens': 5}, 'num_turns': 2, 'session_id': 's1'})); sys.exit(1)"]
+        if mode_i[0] in ("firststopped", "firstdeadline"):   # recheck: the first try itself is stopped (or runs out of time) before any result
+            (sti6 if mode_i[0] == "firststopped" else sti7)["stopped" if mode_i[0] == "firststopped" else "deadline"] = True
+            return [sys.executable, "-c", "import sys; sys.stdin.read(); sys.exit(3)"]
         if resume is None and mode_i[0] == "retrynoresult": return [sys.executable, "-c", "import sys; sys.stdin.read(); sys.exit(3)"]
         if resume is None and mode_i[0] in ("retrystopped", "retrydeadline"):   # K B2: the retry was started, then stopped (or ran out of time) before any result
             (sti4 if mode_i[0] == "retrystopped" else sti5)["stopped" if mode_i[0] == "retrystopped" else "deadline"] = True
@@ -363,6 +370,10 @@ try:
     mode_i = ["noresult"]
     sti4 = {"turn": "20261204-040407", "proc": None, "working": True, "stopped": False, "message": "x", "role": "build"}
     sti5 = {"turn": "20261204-040408", "proc": None, "working": True, "stopped": False, "message": "x", "role": "build"}
+    sti6 = {"turn": "20261204-040409", "proc": None, "working": True, "stopped": False, "message": "x", "role": "build"}
+    sti7 = {"turn": "20261204-040410", "proc": None, "working": True, "stopped": False, "message": "x", "role": "build"}
+    sti8 = {"turn": "20261204-040411", "proc": None, "working": True, "stopped": False, "message": "x", "role": "build"}
+    sti9 = {"turn": "20261204-040412", "proc": None, "working": True, "stopped": False, "message": "x", "role": "build"}
     try:
         SV.claude_cmd = fake_cmd_i; SV.claude_session = lambda j_: "old"; SV.claude_session_cost = lambda j_: 0.2; SV.claude_save_session = lambda *a: None; SV.claude_limits = lambda cfg: (3, 45)
         sti = {"turn": "20261204-040404", "proc": None, "working": True, "stopped": False, "message": "x", "role": "build"}
@@ -386,9 +397,23 @@ try:
         mode_i[0] = "retrydeadline"; del seen_i[:]
         rowi5, resi5 = SV.claude_pass(j3, sti5, "x")
         check("K B2 a retry that reached the pass's time limit without a result keeps the first try's cost (0.80) and says cost_unknown", len(seen_i) == 2 and rowi5.get("deadline") is True and rowi5.get("cost_unknown") is True and abs(rowi5["cost"] - 0.8) < 0.001, (seen_i, rowi5))
+        mode_i[0] = "errnocost"; del seen_i[:]
+        rowi8, resi8 = SV.claude_pass(j3, sti8, "x")
+        tfi8 = open(os.path.join(d3, "claude", "turns", sti8["turn"] + ".jsonl"), encoding="utf-8").read()
+        check("recheck: an error result with no cost is not retried (one launch, no fresh allowance) and the row says cost_unknown", len(seen_i) == 1 and "gaiatree_retry" not in tfi8 and rowi8.get("cost_unknown") is True and rowi8["is_error"] is True and "without a cost" in tfi8, (seen_i, rowi8))
+        mode_i[0] = "errbadcost"; del seen_i[:]
+        rowi9, resi9 = SV.claude_pass(j3, sti9, "x")
+        check("recheck: an error result whose cost is below zero is treated the same (one launch, cost_unknown, cost recorded as 0)", len(seen_i) == 1 and rowi9.get("cost_unknown") is True and rowi9["cost"] == 0, (seen_i, rowi9))
+        mode_i[0] = "firststopped"; del seen_i[:]
+        rowi6, resi6 = SV.claude_pass(j3, sti6, "x")
+        check("recheck: a first try that is stopped before any result says cost_unknown and is not retried", len(seen_i) == 1 and rowi6.get("stopped") is True and rowi6.get("cost_unknown") is True, (seen_i, rowi6))
+        mode_i[0] = "firstdeadline"; del seen_i[:]
+        rowi7, resi7 = SV.claude_pass(j3, sti7, "x")
+        check("recheck: a first try that runs out of time before any result says cost_unknown and is not retried", len(seen_i) == 1 and rowi7.get("deadline") is True and rowi7.get("cost_unknown") is True, (seen_i, rowi7))
+        check("recheck: known_cost reads only a real number of 0 or more", SV.known_cost({"total_cost_usd": 0}) == 0 and SV.known_cost({"total_cost_usd": 1.5}) == 1.5 and all(SV.known_cost(x) is None for x in (None, {}, {"total_cost_usd": None}, {"total_cost_usd": "2"}, {"total_cost_usd": True}, {"total_cost_usd": -0.1}, {"total_cost_usd": float("nan")}, {"total_cost_usd": float("inf")})))
     finally:
         for k, v in saved_fn.items(): setattr(SV, k, v)
-    for t_ in (sti["turn"], sti2["turn"], sti3["turn"], sti4["turn"], sti5["turn"]):
+    for t_ in (sti["turn"], sti2["turn"], sti3["turn"], sti4["turn"], sti5["turn"], sti6["turn"], sti7["turn"], sti8["turn"], sti9["turn"]):
         for ext in (".jsonl", ".err.txt"):
             try: os.remove(os.path.join(d3, "claude", "turns", t_ + ext))
             except OSError: pass
