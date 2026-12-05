@@ -14,7 +14,7 @@ The kind comes from the fields: `kind` is `"path"` or `"input"`; else `type` is 
 - **path card** (`kind: "path"`): a named entry point and a group label. Fields: `skill` (the path's name, shared with the cards on it), `playbook` (the one line a pick shows for this path), `attach` (add-on ids for every card on the path), `next` (exactly the first wire is followed). No model call.
 - **tool step** (`type: "tool"`): the program runs a function, no model call. Fields: `tool: {name, does}`, `slots`, `gives`, `next`, `samples` (below), and for a ready-made step (a `tool.name` that starts with `@`) `set` (see Ready-made steps below).
 - **LLM picks** (`type: "pick"`): the model answers with one letter, or with one number when `pick: "data"`. Fields: `rules` (list of lines), `instruction`, `answer` (how-to-answer text; `{letters}` is replaced by the option letters), `answerRoom` (tokens, default 8), `slots`, `attach`, `done`, `gives`, `next`.
-- **LLM writes** (`type: "write"`): the model writes one short line. Same fields as pick plus `maxWords` (default 12); set `answerRoom` (tokens of room for the answer) on every write card; the engine uses 60 for a card that writes (and 8 for a card that picks) when it is missing, and the size measurement budgets the same room. Uses its first `next` wire. A write card without `fields` may carry `lines`, a whole number from 1 to 12 (default 1): the answer may then have up to that many lines, none empty, and `maxWords` is the limit for the whole answer. The answer is handed on with its line breaks.
+- **LLM writes** (`type: "write"`): the model writes one short line. Same fields as pick plus `maxWords` (default 12); set `answerRoom` (tokens of room for the answer) on every write card; the engine uses 60 for a card that writes (and 8 for a card that picks) when it is missing, and the size measurement budgets the same room. Uses its first `next` wire. A write card without `fields` may carry `lines`, a whole number from 1 to 100 (default 1): the answer may then have up to that many lines, none empty, and `maxWords` is the limit for the whole answer. The answer is handed on with its line breaks.
 - **LLM fills** (a write card with `fields`; `card_kind` is still `write`): the model answers once with several fields, and each field is handed on under its own name. `fields` is a list of `{name, kind, choices, maxWords, optional, means}`:
   - `name`: the name the value is handed on under. It does not start with `_` and is not used twice on the card. List the names in `gives`.
   - `kind`: `"text"` (one line, at most `maxWords` words, default 12), `"number"`, `"date"` (text in the form YYYY-MM-DD), `"choice"` (one of `choices`, a list of short texts) or `"yesno"` (yes or no).
@@ -97,7 +97,7 @@ Checks the text a write card wrote against limits and counts the tries, so a wri
 | Part | Name | What it is |
 |---|---|---|
 | Slot | `Text` | Needed. The text to check, from the write card. |
-| Slot | `Source` | Optional. The text the numbers in Text must come from (only for numbers_from_source). |
+| Slot | `Source` | Optional. The text the numbers in Text must come from (for numbers_from_source), or the numbered list that Text answers line by line (for lines_match_source). |
 | Setting | `max_words` | Optional, whole number (1 to 100000). The most words allowed. |
 | Setting | `min_words` | Optional, whole number (1 to 100000). The fewest words allowed. |
 | Setting | `max_chars` | Optional, whole number (1 to 1000000). The most characters allowed. |
@@ -110,6 +110,7 @@ Checks the text a write card wrote against limits and counts the tries, so a wri
 | Setting | `must_not_start_with` | Optional, list of texts. Text must not start with any of these (for example a greeting); capital letters do not count. |
 | Setting | `must_not_end_with` | Optional, list of texts. Text must not end with any of these (for example a full stop). |
 | Setting | `numbers_from_source` | Optional, true or false. true: every number in Text must also be in Source. |
+| Setting | `lines_match_source` | Optional, true or false. true: Source is a numbered list (each line a number, a bracket and an item, as @each hands out with hand_out all) and Text must have exactly one line for each of its lines, in the same order, each starting with the same number and bracket and then an answer. Blank lines do not count. It checks the form only: whether each answer is right is for the job's tests. |
 | Setting | `tries` | Optional, whole number (1 to 20), default 2. How many times in one run it answers not_ok before it answers gave_up. |
 | Status | `ok` | Gives `text`. No rule is broken. Gives the text, with blank space around it taken off. The count starts again. |
 | Status | `not_ok` | Gives `reason`. A rule is broken and tries are left. Gives one plain line naming the first rule broken, fit to hand back to the write card. |
@@ -118,17 +119,19 @@ Checks the text a write card wrote against limits and counts the tries, so a wri
 
 - The count is kept in the run's saved state for this card, so it survives a stop and a resume.
 - A later card takes a value by its name: a slot named text or reason is filled from these values.
-- The rules are tried in the order they are listed in the table, and the reason names the first one broken: max_words, min_words, max_chars, max_lines, exact_lines, must_contain, must_not_contain, must_not_contain_words, must_start_with, must_not_start_with, must_not_end_with, numbers_from_source.
+- The rules are tried in the order they are listed in the table, and the reason names the first one broken: max_words, min_words, max_chars, max_lines, exact_lines, must_contain, must_not_contain, must_not_contain_words, must_start_with, must_not_start_with, must_not_end_with, numbers_from_source, lines_match_source.
 
 ### `@each` (Go through a list)
-Hands out the items of a list one at a time and keeps a done-list, so the local model judges every item and never the same one twice.
+Hands out the items of a list, one at a time or several together, up to max_items, and can keep a done-list of the finished ones (skip_done).
 
 | Part | Name | What it is |
 |---|---|---|
 | Slot | `List` | Needed. Text with one item on each line. A leading number and bracket such as 3) is taken off. |
 | Setting | `max_items` | Optional, whole number (1 to 100), default 20. The most items handed out in one run. |
 | Setting | `skip_done` | Optional, one of "no", "run", "job", default "no". no: nothing is remembered. run: an item finished earlier in this run is skipped. job: an item finished in any earlier run of this job, on this card, is skipped. |
-| Status | `item` | Gives `item`, `number`, `left`. The next item: its text, its place in the list counted from 1, and how many items after it are still to come. |
+| Setting | `hand_out` | Optional, one of "one", "all", default "one". one: one item at a time (piece by piece). all: as many unfinished items as fit in max_chars, together in one hand-out, as numbered lines, for a card that answers a whole list in one go. |
+| Setting | `max_chars` | Optional, whole number (200 to 200000), default 6000. Only with hand_out all: the most characters of items in one hand-out. Whole items only and always at least one, so a list that does not fit goes out in several hand-outs and no item is ever cut. |
+| Status | `item` | Gives `item`, `number`, `left`. The next item: its text, its place in the list counted from 1, and how many items after it are still to come. With hand_out all: the next items as numbered lines (each line is the item's place in the list, a bracket and its text), the place of the first of them, and how many are still to come after the last of them. |
 | Status | `done` | Gives `count`, `left`. Every item is handled, or max_items is reached. Gives how many were handed out in this run and how many were not reached. |
 | Status | `empty` | Gives nothing. The list has no items. |
 
@@ -136,6 +139,8 @@ Hands out the items of a list one at a time and keeps a done-list, so the local 
 - Each time the run comes back to this card with the same list, the item handed out before counts as finished. A different list starts over, so the list must not change while the run goes round.
 - With skip_done job the finished items are kept in the job's own folder (each_done.jsonl), only once the run came back. An item whose handling stopped half way is handed out again.
 - The run's step limit still holds: max_items times the number of cards in each round (this card and the cards that lead back to it) must stay under it.
+- With hand_out all the cards of the round get several items at once: have the model answer one line for each item, starting with the item's number and bracket, and check that answer with @check_text and lines_match_source (Source is the handed-out item) before anything is saved. Set that write card's lines to the most items a hand-out can hold (max_items is always enough). When the run comes back, every item of that hand-out counts as finished.
+- max_items still counts items, not hand-outs. An item longer than max_chars is handed out alone and whole.
 
 ### `@save_text` (Save text)
 Saves or appends text in a file in the job's work folder, and checks the file after writing.

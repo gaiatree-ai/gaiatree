@@ -72,9 +72,9 @@ def fields_of(card):
     return out
 
 def lines_of(card):
-    """how many lines a write card's answer may have (1 to 12, default 1); a card that fills fields has no lines"""
+    """how many lines a write card's answer may have (1 to 100, default 1); a card that fills fields has no lines"""
     if card.get("type") != "write" or fields_of(card): return 1
-    return _whole(card.get("lines"), 1, 1, 12)
+    return _whole(card.get("lines"), 1, 1, 100)
 
 def field_form(f):
     """a field's form in plain words, as the model is told it"""

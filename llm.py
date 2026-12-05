@@ -7,6 +7,7 @@ Settings it reads (settings.json, then settings.local.json beside it, which is n
   window    the context window in tokens
   options   optional, Ollama only: extra options, for example {"num_gpu": 0} to run on the processor and memory only
   request   optional, openai only: extra request fields, for example {"ctx_size": 4096} on Lemonade
+            (options and request add fields; they never replace the ones the engine sets itself: the window, the answer room, the temperature, the model, the messages)
   api_key   optional: sent as a Bearer key
 A call may carry a schema (a card that fills several fields): it is forced on the server (Ollama format, or a strict json_schema on an openai-style server); if the server refuses it, the call is made again without it.
 Every call runs with temperature 0 and with the model's thinking turned off.
@@ -31,11 +32,11 @@ def chat(cfg, messages, max_tokens, timeout=600, schema=None):
     rt = runtime(cfg); host = cfg["host"].rstrip("/"); t0 = time.time()
     if rt == "ollama":
         opts = {"num_ctx": int(cfg["window"]), "num_predict": int(max_tokens), "temperature": 0.0}
-        opts.update(cfg.get("options") or {})
+        opts.update({k: v for k, v in (cfg.get("options") or {}).items() if k not in opts})
         d = _call(host + "/api/chat", {"model": cfg["model"], "stream": False, "think": False, "messages": messages, "options": opts}, cfg.get("api_key"), timeout)
         return {"text": d["message"].get("content") or "", "in": d.get("prompt_eval_count"), "out": d.get("eval_count"), "seconds": round(time.time() - t0, 2)}
     body = {"model": cfg["model"], "stream": False, "messages": messages, "max_tokens": int(max_tokens), "temperature": 0.0, "enable_thinking": False}
-    body.update(cfg.get("request") or {})
+    body.update({k: v for k, v in (cfg.get("request") or {}).items() if k not in body})
     d = _call(host + "/v1/chat/completions", body, cfg.get("api_key"), timeout)
     u = d.get("usage") or {}; m = ((d.get("choices") or [{}])[0].get("message")) or {}
     return {"text": m.get("content") or "", "in": u.get("prompt_tokens"), "out": u.get("completion_tokens"), "seconds": round(time.time() - t0, 2)}
@@ -47,12 +48,12 @@ def _chat_forced(cfg, messages, max_tokens, timeout, schema):
     try:
         if rt == "ollama":
             opts = {"num_ctx": int(cfg["window"]), "num_predict": int(max_tokens), "temperature": 0.0}
-            opts.update(cfg.get("options") or {})
+            opts.update({k: v for k, v in (cfg.get("options") or {}).items() if k not in opts})
             d = _call(host + "/api/chat", {"model": cfg["model"], "stream": False, "think": False, "messages": messages, "options": opts, "format": schema}, cfg.get("api_key"), timeout)
             return {"text": d["message"].get("content") or "", "in": d.get("prompt_eval_count"), "out": d.get("eval_count"), "seconds": round(time.time() - t0, 2), "forced": True}
         body = {"model": cfg["model"], "stream": False, "messages": messages, "max_tokens": int(max_tokens), "temperature": 0.0, "enable_thinking": False,
                 "response_format": {"type": "json_schema", "json_schema": {"name": "out", "strict": True, "schema": schema}}}
-        body.update(cfg.get("request") or {})
+        body.update({k: v for k, v in (cfg.get("request") or {}).items() if k not in body})
         d = _call(host + "/v1/chat/completions", body, cfg.get("api_key"), timeout)
         u = d.get("usage") or {}; m = ((d.get("choices") or [{}])[0].get("message")) or {}
         return {"text": m.get("content") or "", "in": u.get("prompt_tokens"), "out": u.get("completion_tokens"), "seconds": round(time.time() - t0, 2), "forced": True}

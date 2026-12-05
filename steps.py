@@ -35,6 +35,8 @@ def _numbers(text):
         out.append((m, m.replace(",", "") if THOUSANDS.match(m) else m))
     return out
 
+LINE_NUMBER = re.compile(r"^(\d+)\)")   # the number and bracket a handed-out item starts with, and its answer line must start with
+
 def _first_broken(t, src, st):
     """the first rule the text breaks, as one plain line, or None"""
     words, chars, lines = len(t.split()), len(t), len(t.splitlines())
@@ -59,6 +61,14 @@ def _first_broken(t, src, st):
         have = {n[1] for n in _numbers(src)}
         for shown, cmp in _numbers(t):
             if cmp not in have: return "the number %s is not in the source" % shown
+    if st.get("lines_match_source") is True:
+        want = [m.group(1) for m in (LINE_NUMBER.match(l.strip()) for l in str(src or "").splitlines() if l.strip()) if m]
+        if not want: return "the source has no numbered lines to answer"
+        got = [l.strip() for l in t.splitlines() if l.strip()]
+        if len(got) != len(want): return "it has %d lines and the list has %d items: answer one line for each item" % (len(got), len(want))
+        for k, line in enumerate(got):
+            m = LINE_NUMBER.match(line)
+            if not m or m.group(1) != want[k] or not line[m.end():].strip(): return "line %d must start with %s) and then the answer for that item" % (k + 1, want[k])
     return None
 
 def _check_text(slots, st, ctx):
@@ -107,14 +117,21 @@ def _each(slots, st, ctx):
         reset(); return "empty", {}
     sig = _sha("\n".join(items))
     if state.get("sig") != sig: reset(); state["sig"] = sig; state["pos"] = -1; state["n"] = 0; state["pending"] = False   # a different list starts over
-    if state.get("pending"):   # the run came back: the item handed out before is finished
-        h = _sha(items[state["pos"]]) if 0 <= state["pos"] < len(items) else None
+    if state.get("pending"):   # the run came back: what was handed out before is finished (one item, or every item of a hand-out of several)
+        batch = state.pop("batch", None)
+        if not isinstance(batch, list): batch = [state["pos"]]
+        hs = []
+        for i in batch:
+            if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < len(items) and _sha(items[i]) not in hs: hs.append(_sha(items[i]))
         state["pending"] = False
-        if h and mode in ("run", "job") and h not in run_done: run_done.append(h)
-        if h and mode == "job":
+        for h in hs:
+            if mode in ("run", "job") and h not in run_done: run_done.append(h)
+        if hs and mode == "job":
             with ctx["lock"](path):
-                if h not in _job_done(ctx, path, card):
-                    ctx["append"](path, {"t": datetime.datetime.now().isoformat(timespec="seconds"), "card": card, "item": h}, sync=True)
+                have = _job_done(ctx, path, card)
+                for h in hs:
+                    if h not in have:
+                        ctx["append"](path, {"t": datetime.datetime.now().isoformat(timespec="seconds"), "card": card, "item": h}, sync=True); have.add(h)
     skip = set(run_done) if mode in ("run", "job") else set()
     if mode == "job":
         with ctx["lock"](path): skip |= _job_done(ctx, path, card)
@@ -122,6 +139,17 @@ def _each(slots, st, ctx):
     if not pending_idx or state["n"] >= st["max_items"]:
         count, left = state["n"], len(pending_idx)
         reset(); return "done", {"count": count, "left": left}
+    if st.get("hand_out") == "all":   # several together: whole items only, in order, as numbered lines, at least one, never more than max_chars or what max_items leaves
+        room = st.get("max_chars") or 6000; take = []; used = 0; seen = set()
+        for i in pending_idx:
+            if len(take) >= st["max_items"] - state["n"]: break
+            h = _sha(items[i])
+            if mode in ("run", "job") and h in seen: continue   # the same item twice in one list: handed out once, and finished with it
+            cost = len("%d) %s" % (i + 1, items[i])) + (1 if take else 0)   # the line break between two items; none after the last
+            if take and used + cost > room: break
+            take.append(i); seen.add(h); used += cost
+        state["pos"] = take[-1]; state["n"] += len(take); state["pending"] = True; state["batch"] = take
+        return "item", {"item": "\n".join("%d) %s" % (i + 1, items[i]) for i in take), "number": take[0] + 1, "left": len([i for i in pending_idx if i > take[-1]])}
     i = pending_idx[0]
     state["pos"] = i; state["n"] += 1; state["pending"] = True
     return "item", {"item": items[i], "number": i + 1, "left": len(pending_idx) - 1}
@@ -211,6 +239,7 @@ def _check_text_card(card, names):
     st = card.get("set") if isinstance(card.get("set"), dict) else {}
     P = []
     if st.get("numbers_from_source") is True and "Source" not in names: P.append("numbers_from_source needs a slot called Source on the card")
+    if st.get("lines_match_source") is True and "Source" not in names: P.append("lines_match_source needs a slot called Source on the card (the numbered list the text answers)")
     if "exact_lines" in st and "max_lines" in st: P.append("exact_lines and max_lines cannot go together: use exact_lines alone when the text must have exactly that many lines")
     mn, mx = st.get("min_words"), st.get("max_words")
     if isinstance(mn, int) and isinstance(mx, int) and not isinstance(mn, bool) and not isinstance(mx, bool) and mn > mx: P.append("min_words (%d) is more than max_words (%d), so no text could pass" % (mn, mx))
@@ -352,7 +381,7 @@ STEPS = {
         "line": "Checks the text a write card wrote against limits and counts the tries, so a write card is never asked again without a limit.",
         "slots": [
             {"name": "Text", "required": True, "line": "The text to check, from the write card."},
-            {"name": "Source", "required": False, "line": "The text the numbers in Text must come from (only for numbers_from_source)."}],
+            {"name": "Source", "required": False, "line": "The text the numbers in Text must come from (for numbers_from_source), or the numbered list that Text answers line by line (for lines_match_source)."}],
         "settings": [
             {"name": "max_words", "type": "count", "min": 1, "max": 100000, "label": "Most words", "line": "The most words allowed."},
             {"name": "min_words", "type": "count", "min": 1, "max": 100000, "label": "Fewest words", "line": "The fewest words allowed."},
@@ -366,6 +395,7 @@ STEPS = {
             {"name": "must_not_start_with", "type": "texts", "label": "Must not start with", "line": "Text must not start with any of these (for example a greeting); capital letters do not count."},
             {"name": "must_not_end_with", "type": "texts", "label": "Must not end with", "line": "Text must not end with any of these (for example a full stop)."},
             {"name": "numbers_from_source", "type": "flag", "label": "Numbers must come from the source", "line": "true: every number in Text must also be in Source."},
+            {"name": "lines_match_source", "type": "flag", "label": "One answer line for each numbered item", "line": "true: Source is a numbered list (each line a number, a bracket and an item, as @each hands out with hand_out all) and Text must have exactly one line for each of its lines, in the same order, each starting with the same number and bracket and then an answer. Blank lines do not count. It checks the form only: whether each answer is right is for the job's tests."},
             {"name": "tries", "type": "count", "min": 1, "max": 20, "default": 2, "label": "Tries before giving up", "line": "How many times in one run it answers not_ok before it answers gave_up."}],
         "statuses": [
             {"name": "ok", "gives": ["text"], "line": "No rule is broken. Gives the text, with blank space around it taken off. The count starts again."},
@@ -374,23 +404,29 @@ STEPS = {
             {"name": "empty", "gives": [], "line": "There is no text. The count does not change."}],
         "notes": ["The count is kept in the run's saved state for this card, so it survives a stop and a resume.",
                   "A later card takes a value by its name: a slot named text or reason is filled from these values.",
-                  "The rules are tried in the order they are listed in the table, and the reason names the first one broken: max_words, min_words, max_chars, max_lines, exact_lines, must_contain, must_not_contain, must_not_contain_words, must_start_with, must_not_start_with, must_not_end_with, numbers_from_source."]},
+                  "The rules are tried in the order they are listed in the table, and the reason names the first one broken: max_words, min_words, max_chars, max_lines, exact_lines, must_contain, must_not_contain, must_not_contain_words, must_start_with, must_not_start_with, must_not_end_with, numbers_from_source, lines_match_source."]},
     "each": {
         "title": "Go through a list", "run": _each,
-        "line": "Hands out the items of a list one at a time and keeps a done-list, so the local model judges every item and never the same one twice.",
+        "line": "Hands out the items of a list, one at a time or several together, up to max_items, and can keep a done-list of the finished ones (skip_done).",
         "slots": [{"name": "List", "required": True, "line": "Text with one item on each line. A leading number and bracket such as 3) is taken off."}],
         "settings": [
             {"name": "max_items", "type": "count", "min": 1, "max": 100, "default": 20, "label": "Most items in one run", "line": "The most items handed out in one run."},
             {"name": "skip_done", "type": "choice", "choices": ["no", "run", "job"], "default": "no", "label": "Skip items already done",
-             "line": "no: nothing is remembered. run: an item finished earlier in this run is skipped. job: an item finished in any earlier run of this job, on this card, is skipped."}],
+             "line": "no: nothing is remembered. run: an item finished earlier in this run is skipped. job: an item finished in any earlier run of this job, on this card, is skipped."},
+            {"name": "hand_out", "type": "choice", "choices": ["one", "all"], "default": "one", "label": "Hand out one at a time or all together",
+             "line": "one: one item at a time (piece by piece). all: as many unfinished items as fit in max_chars, together in one hand-out, as numbered lines, for a card that answers a whole list in one go."},
+            {"name": "max_chars", "type": "count", "min": 200, "max": 200000, "default": 6000, "label": "Most characters handed out together",
+             "line": "Only with hand_out all: the most characters of items in one hand-out. Whole items only and always at least one, so a list that does not fit goes out in several hand-outs and no item is ever cut."}],
         "statuses": [
-            {"name": "item", "gives": ["item", "number", "left"], "line": "The next item: its text, its place in the list counted from 1, and how many items after it are still to come."},
+            {"name": "item", "gives": ["item", "number", "left"], "line": "The next item: its text, its place in the list counted from 1, and how many items after it are still to come. With hand_out all: the next items as numbered lines (each line is the item's place in the list, a bracket and its text), the place of the first of them, and how many are still to come after the last of them."},
             {"name": "done", "gives": ["count", "left"], "line": "Every item is handled, or max_items is reached. Gives how many were handed out in this run and how many were not reached."},
             {"name": "empty", "gives": [], "line": "The list has no items."}],
         "notes": ["Wire item to the cards that handle one item, and wire the last of them back to this card.",
                   "Each time the run comes back to this card with the same list, the item handed out before counts as finished. A different list starts over, so the list must not change while the run goes round.",
                   "With skip_done job the finished items are kept in the job's own folder (each_done.jsonl), only once the run came back. An item whose handling stopped half way is handed out again.",
-                  "The run's step limit still holds: max_items times the number of cards in each round (this card and the cards that lead back to it) must stay under it."]},
+                  "The run's step limit still holds: max_items times the number of cards in each round (this card and the cards that lead back to it) must stay under it.",
+                  "With hand_out all the cards of the round get several items at once: have the model answer one line for each item, starting with the item's number and bracket, and check that answer with @check_text and lines_match_source (Source is the handed-out item) before anything is saved. Set that write card's lines to the most items a hand-out can hold (max_items is always enough). When the run comes back, every item of that hand-out counts as finished.",
+                  "max_items still counts items, not hand-outs. An item longer than max_chars is handed out alone and whole."]},
     "save_text": {
         "title": "Save text", "run": _save_text, "extra": _save_text_card,
         "line": "Saves or appends text in a file in the job's work folder, and checks the file after writing.",

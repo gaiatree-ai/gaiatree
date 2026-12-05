@@ -39,7 +39,7 @@ check("a run's step shows the filled values, and a card without fields shows its
 // the edit form's own code (it needs the whole page to run, so it is read as text)
 check("the card list tag and the detail use the same kind text", /text: kindText\(b\) \}\)\);/.test(src) && /row\(w, "Type", \[kindText\(b\)/.test(src), "");
 check("the detail shows the fields of a fills card and the lines of a card with lines above 1", /if \(isFills\(b\)\) row\(w, "Fields", fieldLines\(b\)\)/.test(src) && /Number\(b\.lines\) > 1\) row\(w, "Lines"/.test(src), "");
-check("the edit form has a lines box (1 to 12) for a write card without fields, and lists the fields (read-only) for a fills card", /Lines the answer may have \(1 to 12/.test(src) && /type: "number", min: "1", max: "12"/.test(src) && /The builder sets the fields/.test(src), "");
+check("the edit form has a lines box (1 to 100) for a write card without fields, and lists the fields (read-only) for a fills card", /Lines the answer may have \(1 to 100/.test(src) && /type: "number", min: "1", max: "100"/.test(src) && /The builder sets the fields/.test(src), "");
 check("the lines box keeps lines out of the card when it is 1 (so an old card is not changed)", /if \(n > 1\) b\.lines = n; else delete b\.lines;/.test(src), "");
 check("moving a card off the write type drops its fields and lines", /if \(ty\.value !== "write"\) \{ delete b\.fields; delete b\.lines; \}/.test(src), "");
 check("the step pane and the one-card test show the filled fields", /step\.fields\)/.test(src) && /o\.event\.fields \? filledText\(o\.event\.fields\)/.test(src), "");

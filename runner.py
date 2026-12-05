@@ -79,6 +79,9 @@ def append_line(path, rec, sync=False):
 # check made inside its own process. For hostile code the answer is an operating-system boundary, not this.
 GUARD = None
 BLOCKS = []
+class WindowStop(Exception):
+    """A card that does not fit the context window. The run stops with these words as the reason."""
+
 class Blocked(PermissionError):
     """A built tool tried something its job has no grant for. The message is shown in the run log as is."""
 
@@ -513,14 +516,27 @@ def main():
         values, req = capped(card, values, request if A.input_for(T, card) else None, cuts)
         system = A.system_text(T, card)
         user = A.user_text(T, card, value=req if A.input_for(T, card) else None, values=values)
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}] + (extra or [])
+        room = A.answer_room(card); window = int(cfg["window"])
+        if room <= 0:
+            raise WindowStop("the card \"%s\" has an answer room of %d tokens; it must be above 0. Nothing was sent to the model" % (card.get("label") or card.get("id"), room))
+        about = sum((len(m["content"]) + 3) // 4 for m in messages) + 20   # the count the sizes use: about 4 characters a token, plus 20 for the chat markers
+        if about + room > window:   # never sent: a model server may cut a request that is too long without saying so
+            raise WindowStop("the card \"%s\" is too big for the window: about %d tokens of text plus %d for the answer, and the window is %d (window in settings.json). Nothing was sent to the model. Have the card made smaller, or raise the window if the model is loaded with more"
+                             % (card.get("label") or card.get("id"), about, room, window))
         with engine_io():   # the engine's own call to the model server: the only place the guard lets the model address through; no tool code runs inside it
-            r = LLM.chat(cfg, [{"role": "system", "content": system}, {"role": "user", "content": user}] + (extra or []), A.answer_room(card), **({"schema": A.fields_schema(card)} if A.fields_of(card) else {}))
+            r = LLM.chat(cfg, messages, room, **({"schema": A.fields_schema(card)} if A.fields_of(card) else {}))
         d = {"prompt_eval_count": r["in"], "eval_count": r["out"]}; secs = r["seconds"]
         raw = (r["text"] or "").strip()
         ans = raw if A.fields_of(card) else raw.replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')   # a fills answer is JSON: its quotes stay as they are, each field's text is cleaned when it is read
         llm = {"in": d.get("prompt_eval_count"), "out": d.get("eval_count"), "seconds": secs, "window": int(cfg["window"]), "model": cfg["model"],
                "sent_system": system, "sent_user": user, "answer_raw": raw, "form_ok": None, "estimate": A.estimate(T, card)}
         if cuts: llm["cut"] = cuts
+        if (llm["in"] or 0) + (llm["out"] or 0) > window:   # the server holds more than the setting says, and the card is larger than its size shows
+            why = ("the model server counted %d tokens for the card \"%s\" (%d in, %d out), more than the window of %d (window in settings.json). The answer was not used. The card is larger than its size shows: have it made smaller, or set the window to what the model is really loaded with"
+                   % ((llm["in"] or 0) + (llm["out"] or 0), card.get("label") or card.get("id"), llm["in"] or 0, llm["out"] or 0, window))
+            event(card, "write" if card.get("type") == "write" else "pick", ans, note_="not used: over the window", llm=llm)
+            raise WindowStop(why)
         if A.fields_of(card):
             llm["form_forced"] = r.get("forced") is True
             if r.get("forced") is False:
@@ -597,7 +613,7 @@ def main():
                 print("ANSWER: " + (fills_line(got1) if (ok and A.fields_of(card)) else ans) + " | %s in, %s out, %.2f s" % (llm["in"], llm["out"], llm["seconds"]))
                 return 0
             except Exception as ex:
-                event(card, "stop", "stop and ask you", note_="error: %s: %s" % (type(ex).__name__, ex)); print("ERROR: %s" % ex); return 1
+                event(card, "stop", "stop and ask you", note_="error: %s" % ex if isinstance(ex, WindowStop) else "error: %s: %s" % (type(ex).__name__, ex)); print("ERROR: %s" % ex); return 1
 
         if not a.state or not a.start: ap.error("state and start are needed unless --single is used")
         state_path, start = a.state, a.start
@@ -883,7 +899,7 @@ def main():
         return run_inner()
     except BaseException as ex:
         if isinstance(ex, SystemExit): raise
-        msg = "error: %s: %s" % (type(ex).__name__, ex)
+        msg = "error: %s" % ex if isinstance(ex, WindowStop) else "error: %s: %s" % (type(ex).__name__, ex)
         print("ERROR: " + msg, file=sys.stderr, flush=True)
         # a run that fails always ends in a recorded stopped state, so it never looks busy; each write is tried on its own
         try: event(cur["card"], "stop", "stop and ask you", note_=msg)

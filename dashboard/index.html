@@ -1631,7 +1631,7 @@ function llmPane(b) {
 }
 function updateEditSummary() {
   var e = $("editSum"), b = blockBy(S.sel); if (!e || !b) return;
-  var r = repOf(b.id); e.textContent = r && r.written && r.model_call ? "est " + r.total + " tokens" + (r.parts.some(function (p) { return p.tag === "estimate"; }) ? " (some parts not measured)" : " (all measured)") : "";
+  var r = repOf(b.id); e.textContent = r && r.written && r.model_call ? "est " + r.total + " tokens" + (r.parts.some(function (p) { return p.tag === "estimate"; }) ? " (some parts not measured)" : " (fixed text measured, changing text by its cap)") : "";
 }
 function editPane(b) {
   var box = h("div", { style: "display:flex;flex-direction:column;gap:13px" }), kind = kindOf(b);
@@ -1680,9 +1680,9 @@ function editPane(b) {
       fieldLines(b).forEach(function (t) { fb.appendChild(h("div", { class: "mute", text: t })); });
       fb.appendChild(h("div", { class: "btnnote", text: "The builder sets the fields. They are shown here and not edited." })); box.appendChild(fb);
     } else if (kind === "write") {
-      var ln = h("input", { type: "number", min: "1", max: "12" }); ln.value = Number(b.lines) > 1 ? b.lines : 1;
-      ln.oninput = function () { var n = Math.max(1, Math.min(12, Math.floor(Number(ln.value)) || 1)); if (n > 1) b.lines = n; else delete b.lines; touch(); renderCards(); };
-      fld("Lines the answer may have (1 to 12; the word limit counts the whole answer)", ln);
+      var ln = h("input", { type: "number", min: "1", max: "100" }); ln.value = Number(b.lines) > 1 ? b.lines : 1;
+      ln.oninput = function () { var n = Math.max(1, Math.min(100, Math.floor(Number(ln.value)) || 1)); if (n > 1) b.lines = n; else delete b.lines; touch(); renderCards(); };
+      fld("Lines the answer may have (1 to 100; the word limit counts the whole answer)", ln);
     }
   }
   if (kind === "tool") {

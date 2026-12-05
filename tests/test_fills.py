@@ -266,10 +266,10 @@ for nm, ans, words in (("too many lines", "a\nb\nc\nd", "it has 4 lines and the 
 d = mkjob("lines1", lines_tree(1)); del REQS[:]; ANSWERS[:] = ["a\nb", "fine"]
 rc, out = run(d, "r1", "--request", "x")
 check("7 lines 1 (and a card with no lines) still means one line, with the same words as before", len(REQS) == 2 and "it is more than one line" in REQS[1]["messages"][-1]["content"], REQS[-1]["messages"][-1]["content"])
-check("7 lines is read as 1 to 12 and nothing else", [A.lines_of({"type": "write", "lines": x}) for x in (None, 0, 13, True, "3", 2.5, 2.0, 12, 1)] == [1, 1, 1, 1, 1, 1, 2, 12, 1] and A.lines_of({"type": "pick", "lines": 5}) == 1 and A.lines_of({"type": "write", "lines": 4, "fields": FIELDS}) == 1, "")
+check("7 lines is read as 1 to 100 and nothing else", [A.lines_of({"type": "write", "lines": x}) for x in (None, 0, 101, True, "3", 2.5, 2.0, 100, 1, 13, 20)] == [1, 1, 1, 1, 1, 1, 2, 100, 1, 13, 20] and A.lines_of({"type": "pick", "lines": 5}) == 1 and A.lines_of({"type": "write", "lines": 4, "fields": FIELDS}) == 1, "")
 lp = lambda c: has(TU.check_tree({"title": "t", "start": "w", "blocks": [c]}, "", 4096, 0, set())["problems"], "lines")
 w0 = {"id": "w", "label": "W", "type": "write", "instruction": "x", "answer": "x", "next": [W("@end")], "slots": []}
-check("7 check_tree: lines must be a whole number from 1 to 12, on a write card without fields", lp(dict(w0, lines=0)) and lp(dict(w0, lines=13)) and lp(dict(w0, lines="3")) and lp(dict(w0, lines=True)) and not lp(dict(w0, lines=12)) and not lp(dict(w0, lines=1)) and lp(dict(w0, lines=2, fields=FIELDS)) and lp({"id": "w", "label": "P", "type": "pick", "lines": 2, "instruction": "x", "next": [W("@end"), W("@ask")]}), "")
+check("7 check_tree: lines must be a whole number from 1 to 100, on a write card without fields", lp(dict(w0, lines=0)) and lp(dict(w0, lines=101)) and lp(dict(w0, lines="3")) and lp(dict(w0, lines=True)) and not lp(dict(w0, lines=100)) and not lp(dict(w0, lines=20)) and not lp(dict(w0, lines=1)) and lp(dict(w0, lines=2, fields=FIELDS)) and lp({"id": "w", "label": "P", "type": "pick", "lines": 2, "instruction": "x", "next": [W("@end"), W("@ask")]}), "")
 check("7 the size measurement still budgets 60 for a write card with lines and no answerRoom", A.answer_room(lw) == 60, A.answer_room(lw))
 
 # =====================================================================  8  the kit says what the engine does

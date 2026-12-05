@@ -16,13 +16,14 @@ def check(name, cond, detail=""):
     print(("ok    " if cond else "FAIL  ") + name + ("" if cond else "  <- " + str(detail)[:600]), flush=True)
 
 # ---- a fake model server
-REQS = []; ANSWERS = []
+REQS = []; ANSWERS = []; COUNTS = []   # COUNTS: (tokens in, tokens out) the fake server reports for the next call, else (1, 1)
 class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         REQS.append(b)
         out = ANSWERS.pop(0) if ANSWERS else "ok"
-        d = json.dumps({"message": {"content": out}, "prompt_eval_count": 1, "eval_count": 1}).encode()
+        n_in, n_out = COUNTS.pop(0) if COUNTS else (1, 1)
+        d = json.dumps({"message": {"content": out}, "prompt_eval_count": n_in, "eval_count": n_out}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
     def log_message(self, *a): pass
 srv = socketserver.TCPServer(("127.0.0.1", 0), H); FAKE_PORT = srv.server_address[1]
@@ -601,6 +602,45 @@ rc, out = run(d, "r1")
 check("9 B an indivisible list item longer than the cap is an error stop, not a cut item (no model call)", not REQS and events(d, "r1")[-1]["kind"] == "stop" and "never cut in half" in str(events(d, "r1")[-1]["note"]), out)
 import assemble as AS
 check("9 B write cards budget the same answer room in the assembler as the engine asks with (60), pick cards 8", AS.answer_room({"type": "write"}) == 60 and AS.answer_room({"type": "pick"}) == 8 and AS.answer_room({"type": "write", "answerRoom": 20}) == 20, "")
+
+# =====================================================================  10  a card against the window
+def wcard(value): return {"title": "t", "start": "w", "blocks": [{"id": "w", "label": "Write it", "type": "write", "instruction": "Write.", "answer": "One line.", "maxWords": 5, "answerRoom": 20,
+                                                                  "slots": [{"name": "Facts", "who": "fixed", "value": value, "send": True}], "next": [W("@end")]}]}
+del ANSWERS[:]; del COUNTS[:]
+d = mkjob("win_big", wcard("word " * 4000)); n0 = len(REQS)   # 20,000 characters with no cap: about 5,000 tokens against a window of 4,096
+rc, out = run(d, "r1"); st = state(d, "r1"); ev = events(d, "r1")
+check("10 a card whose text counts above the window is not sent: no call reaches the model server", len(REQS) == n0, len(REQS) - n0)
+check("10 the run then stops with the card's name, the counted tokens, the answer room and the window", rc == 1 and st["at"] == "@ask" and "Write it" in st["why"] and "too big for the window" in st["why"] and "plus 20 for the answer" in st["why"] and "the window is 4096" in st["why"] and "Nothing was sent" in st["why"], st.get("why"))
+check("10 the stop is recorded as an error in plain words, without a Python error name", ev[-1]["kind"] == "stop" and ev[-1]["note"].startswith("error: the card") and "ValueError" not in ev[-1]["note"] and "WindowStop" not in ev[-1]["note"], ev[-1])
+d = mkjob("win_fits", wcard("word " * 400)); n0 = len(REQS); ANSWERS.append("fine")
+rc, out = run(d, "r1")
+check("10 the same card with text that fits is sent and the run ends", rc == 0 and len(REQS) == n0 + 1 and state(d, "r1")["at"] == "@end", out[-600:])
+d = mkjob("win_retry", wcard("word " * 3000)); n0 = len(REQS); ANSWERS.extend(["this answer has far too many words in it " * 60, "fine"])   # fits once; the retry adds the wrong answer and the correction and no longer fits
+rc, out = run(d, "r1"); st = state(d, "r1")
+check("10 a retry that would no longer fit is not sent either: one call, then the stop", len(REQS) == n0 + 1 and rc == 1 and "too big for the window" in (st.get("why") or ""), (len(REQS) - n0, st.get("why")))
+del ANSWERS[:]
+neg = wcard("word " * 4000); neg["blocks"][0]["answerRoom"] = -2000
+d = mkjob("win_neg", neg); n0 = len(REQS); rc, out = run(d, "r1"); st = state(d, "r1")
+check("10 an answer room below 1 does not get a card past the stop: no call, and the stop says why", len(REQS) == n0 and rc == 1 and "answer room of -2000" in (st.get("why") or "") and "Nothing was sent" in (st.get("why") or ""), (len(REQS) - n0, st.get("why")))
+d = mkjob("win_over", wcard("a few facts")); n0 = len(REQS); ANSWERS.append("fine"); COUNTS.append((5000, 7))
+rc, out = run(d, "r1"); st = state(d, "r1"); ev = events(d, "r1")
+check("10 a run stops when the model server counts more tokens than the window, and says both numbers", rc == 1 and st["at"] == "@ask" and "counted 5007 tokens" in st["why"] and "5000 in, 7 out" in st["why"] and "more than the window of 4096" in st["why"], st.get("why"))
+check("10 that call is in the log book with its counts, marked not used", any(e.get("llm") and e["llm"]["in"] == 5000 and "not used" in (e.get("note") or "") for e in ev), [e.get("note") for e in ev])
+d = mkjob("win_edge", wcard("a few facts")); ANSWERS.append("fine"); COUNTS.append((4090, 6))
+rc, out = run(d, "r1")
+check("10 a call that uses exactly the window is accepted", rc == 0 and state(d, "r1")["at"] == "@end", out[-600:])
+d = mkjob("win_opts", wcard("a few facts")); ANSWERS.append("fine")
+rc, out = run(d, "r1", sett=settings("opts", options={"num_ctx": 99999, "num_predict": 9, "temperature": 1.5, "num_gpu": 0}))
+o = REQS[-1].get("options") or {}
+check("10 settings options add fields but never replace the window, the answer room or the temperature", rc == 0 and o.get("num_ctx") == 4096 and o.get("num_predict") == 20 and o.get("temperature") == 0.0 and o.get("num_gpu") == 0, o)
+import llm as LLM_T
+class _Stop(Exception): pass
+def _grab(url, body=None, key=None, timeout=600): _grab.body = body; raise _Stop()
+_real_call = LLM_T._call; LLM_T._call = _grab
+try: LLM_T.chat({"runtime": "openai", "host": "http://127.0.0.1:1", "model": "m", "window": 4096, "request": {"max_tokens": 9999, "model": "other", "messages": [], "ctx_size": 4096}}, [{"role": "user", "content": "x"}], 33)
+except _Stop: pass
+LLM_T._call = _real_call; b = _grab.body
+check("10 settings request adds fields but never replaces the answer room, the model or the messages", b.get("max_tokens") == 33 and b.get("model") == "m" and b.get("messages") == [{"role": "user", "content": "x"}] and b.get("ctx_size") == 4096, b)
 
 # =====================================================================  regression: the made-up jobs, real model
 _cfg = _gt.repo_settings(); real_ok, why = _gt.model_status(_cfg)

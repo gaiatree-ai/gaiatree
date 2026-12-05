@@ -75,6 +75,11 @@ check("2 must_start_with", ct("Dear x", {"must_start_with": "Dear"})[0] == "ok" 
 check("2 must_not_end_with: a list", ct("end.", {"must_not_end_with": ["!", "."]}) == ("not_ok", {"reason": 'it must not end with "."'}) and ct("end", {"must_not_end_with": ["!", "."]})[0] == "ok")
 check("2 numbers_from_source: a number not in the source is named", ct("It cost 45 and 12", {"numbers_from_source": True}, "paid 45") == ("not_ok", {"reason": "the number 12 is not in the source"}))
 check("2 numbers_from_source: the same numbers pass, commas of thousands and decimals compare as written", ct("1,200 and 3.5 and 7", {"numbers_from_source": True}, "1200 then 3.5, also 7.")[0] == "ok")
+SRC = "2) first note\n5) second note\n9) third note"
+check("2 lines_match_source: one answer line for each numbered item, same numbers, same order, passes", ct("2) Dues, yes\n5) Events, no\n\n9) Other, no", {"lines_match_source": True}, SRC)[0] == "ok")
+check("2 lines_match_source: a missing line, an extra line, a wrong number, a wrong order and an empty answer are each named", [ct(x, {"lines_match_source": True}, SRC) for x in ("2) a\n5) b", "2) a\n5) b\n9) c\n10) d", "2) a\n6) b\n9) c", "5) b\n2) a\n9) c", "2) a\n5)\n9) c")] == [("not_ok", {"reason": "it has 2 lines and the list has 3 items: answer one line for each item"}), ("not_ok", {"reason": "it has 4 lines and the list has 3 items: answer one line for each item"}), ("not_ok", {"reason": "line 2 must start with 5) and then the answer for that item"}), ("not_ok", {"reason": "line 1 must start with 2) and then the answer for that item"}), ("not_ok", {"reason": "line 2 must start with 5) and then the answer for that item"})])
+check("2 lines_match_source: a source with no numbered lines, or no source, is refused and not passed", ct("1) a", {"lines_match_source": True}, "plain text")[0] == "not_ok" and ct("1) a", {"lines_match_source": True})[1] == {"reason": "the source has no numbered lines to answer"} and ct("1) a", {}, "plain text")[0] == "ok")
+check("2 lines_match_source is a true-or-false setting", ST.setting_problems(ST.STEPS["check_text"], {"lines_match_source": True}) == [] and len(ST.setting_problems(ST.STEPS["check_text"], {"lines_match_source": "yes"})) == 1)
 check("2 numbers_from_source: a number inside a longer number is not a match, and with no source every number is refused", ct("year 20", {"numbers_from_source": True}, "year 2024")[0] == "not_ok" and ct("only 3", {"numbers_from_source": True})[0] == "not_ok" and ct("no digits", {"numbers_from_source": True})[0] == "ok")
 check("2 the first rule broken is the one named (the order of the table)", ct("one two three. Extra", {"max_words": 2, "must_not_contain": ["extra"]})[1]["reason"].startswith("it has 4 words"))
 check("2 every status's values are plain text or numbers (they go in the ledger)", all(isinstance(v, (str, int)) for r in (ct("x y z", {"max_words": 2}), ct("x"), ct("")) for v in r[1].values()))
@@ -121,6 +126,41 @@ state = {}; r = [ea("a\nb", state=state)[0] for _ in range(3)] + [ea("a\nb", sta
 check("3 after done the walk can start again on the same list (with skip_done no)", r == ["item", "item", "done", "item"], r)
 check("3 a list of a hundred and more is cut by max_items alone: 100 is the most allowed and 101 is refused", ST.setting_problems(ST.STEPS["each"], {"max_items": 100}) == [] and len(ST.setting_problems(ST.STEPS["each"], {"max_items": 101})) == 1 and len(ST.setting_problems(ST.STEPS["each"], {"max_items": 0})) == 1)
 check("3 skip_done accepts no, run and job only", all(ST.setting_problems(ST.STEPS["each"], {"skip_done": v}) == [] for v in ("no", "run", "job")) and len(ST.setting_problems(ST.STEPS["each"], {"skip_done": "forever"})) == 1)
+# hand_out all: several items together
+state = {}; got = [ea("a\nbb\nccc", {"hand_out": "all"}, state) for _ in range(2)]
+check("3 hand_out all: every item goes out together as numbered lines, then done with the count", got == [("item", {"item": "1) a\n2) bb\n3) ccc", "number": 1, "left": 0}), ("done", {"count": 3, "left": 0})], got)
+big = "\n".join("item %02d %s" % (i, "x" * 90) for i in range(1, 8))
+state = {}; got = []
+for _ in range(9):
+    r = ea(big, {"hand_out": "all", "max_chars": 200}, state); got.append(r)
+    if r[0] != "item": break
+check("3 hand_out all: a list that does not fit max_chars goes out in several hand-outs of whole items, in order, none cut and none twice", [x[0] for x in got] == ["item"] * 7 + ["done"] and [x[1]["number"] for x in got[:7]] == list(range(1, 8)) and all(x[1]["item"] == "%d) item %02d %s" % (n + 1, n + 1, "x" * 90) for n, x in enumerate(got[:7])) and got[7] == ("done", {"count": 7, "left": 0}), got)
+state = {}; got = [ea("\n".join("n%d" % i for i in range(1, 11)), {"hand_out": "all", "max_chars": 200}, state) for _ in range(2)]
+check("3 hand_out all: as many whole items as fit go together, and left counts what comes after the last of them", got[0][1]["item"].splitlines()[0] == "1) n1" and len(got[0][1]["item"].splitlines()) == 10 and got[0][1]["left"] == 0 and got[1][0] == "done", got)
+state = {}; got = [ea("a\nb\nc\nd\ne", {"hand_out": "all", "max_items": 2}, state) for _ in range(2)]
+check("3 hand_out all: max_items still counts items, not hand-outs", got[0] == ("item", {"item": "1) a\n2) b", "number": 1, "left": 3}) and got[1] == ("done", {"count": 2, "left": 3}), got)
+state = {}; got = [ea("a\nb\na\nc", {"hand_out": "all", "skip_done": "run"}, state) for _ in range(2)]
+check("3 hand_out all with skip_done run: an item listed twice is handed out once and the walk ends", got[0][1]["item"] == "1) a\n2) b\n4) c" and got[1] == ("done", {"count": 3, "left": 0}), got)
+state = {}; r1 = ea("p\nq", {"hand_out": "all", "skip_done": "run"}, state); r2 = ea("p\nq", {"hand_out": "all", "skip_done": "run"}, state); r3 = ea("p\nq", {"hand_out": "all", "skip_done": "run"}, state)
+check("3 hand_out all with skip_done run: once the run came back, every item of the hand-out counts as finished and is not handed out again", r1[0] == "item" and r2 == ("done", {"count": 2, "left": 0}) and r3 == ("done", {"count": 0, "left": 0}), [r1, r2, r3])
+Jb = new_dir("c3b"); state = {}; r1 = ea("u\nv\nw", {"hand_out": "all", "skip_done": "job"}, state, "eb", Jb); r2 = ea("u\nv\nw", {"hand_out": "all", "skip_done": "job"}, state, "eb", Jb)
+r3 = ea("u\nv\nw\nx", {"hand_out": "all", "skip_done": "job"}, {}, "eb", Jb)
+check("3 hand_out all with skip_done job: every item of a finished hand-out is in the job's done-list, and a later run gets only the new one", r1[1]["item"] == "1) u\n2) v\n3) w" and r2[0] == "done" and r3 == ("item", {"item": "4) x", "number": 4, "left": 0}), [r1, r2, r3])
+state = {}; r1 = ea("one\ntwo", state=state); st2 = dict(state)
+check("3 hand_out one is the default and nothing about it changed: one item, its plain text, and no hand-out list kept in the state", r1 == ("item", {"item": "one", "number": 1, "left": 1}) and "batch" not in st2, [r1, st2])
+check("3 hand_out accepts one and all only, and max_chars 200 to 200000", all(ST.setting_problems(ST.STEPS["each"], {"hand_out": v}) == [] for v in ("one", "all")) and len(ST.setting_problems(ST.STEPS["each"], {"hand_out": "some"})) == 1 and ST.setting_problems(ST.STEPS["each"], {"max_chars": 200}) == [] and len(ST.setting_problems(ST.STEPS["each"], {"max_chars": 199})) == 1 and len(ST.setting_problems(ST.STEPS["each"], {"max_chars": 200001})) == 1)
+a96 = "a" * 96; b97 = "b" * 97   # "1) " and 96 letters, a line break, "2) " and 97 letters: exactly 200 characters
+r = ea(a96 + "\n" + b97, {"hand_out": "all", "max_chars": 200}, {})
+check("3 hand_out all: items that fill max_chars exactly go out together (no line break is counted after the last item)", r[0] == "item" and len(r[1]["item"]) == 200 and r[1]["left"] == 0, r)
+r = ea(a96 + "\n" + b97 + "c", {"hand_out": "all", "max_chars": 200}, {})
+check("3 hand_out all: one character more and the second item waits for the next hand-out, and left counts it", r == ("item", {"item": "1) " + a96, "number": 1, "left": 1}), r)
+state = {}; r1 = ea("x" * 500 + "\nshort", {"hand_out": "all", "max_chars": 200}, state); r2 = ea("x" * 500 + "\nshort", {"hand_out": "all", "max_chars": 200}, state)
+check("3 hand_out all: an item longer than max_chars goes out alone and whole, and the next hand-out carries on after it", r1 == ("item", {"item": "1) " + "x" * 500, "number": 1, "left": 1}) and r2 == ("item", {"item": "2) short", "number": 2, "left": 0}), [r1, r2])
+state = {}; r1 = ea("a\nb\nc", {"hand_out": "all", "skip_done": "run"}, state); r2 = ea("a\nb\nc\nd", {"hand_out": "all", "skip_done": "run"}, state)
+check("3 hand_out all: a list that changed before the run came back starts over, and the hand-out that was out is not counted as finished", r2 == ("item", {"item": "1) a\n2) b\n3) c\n4) d", "number": 1, "left": 0}), [r1, r2])
+state = {}; got = [ea("\n".join("n%d" % i for i in range(1, 31)), {"hand_out": "all", "max_items": 30, "max_chars": 200}, state) for _ in range(2)]
+check("3 hand_out all: a hand-out that holds part of the list says how many items come after its last one", got[0][0] == "item" and got[0][1]["number"] == 1 and got[0][1]["left"] == 30 - len(got[0][1]["item"].splitlines()) and 1 < len(got[0][1]["item"].splitlines()) < 30 and got[1][1]["number"] == len(got[0][1]["item"].splitlines()) + 1, got)
+check("3 max_chars accepts 200000 and refuses 200001", ST.setting_problems(ST.STEPS["each"], {"max_chars": 200000}) == [] and len(ST.setting_problems(ST.STEPS["each"], {"max_chars": 200001})) == 1, "")
 # skip_done run
 state = {}; got = []
 for _ in range(5):
@@ -248,6 +288,9 @@ c = ok_chk(); c["next"] = [W("@end", "ok"), W("@end", "not_ok")]; r = probs([c])
 c = ok_chk(); c["set"] = {"numbers_from_source": True}; r = probs([c]); check("5 numbers_from_source without a Source slot is named", has(r, "numbers_from_source needs a slot called Source"), r["problems"])
 c = ok_chk(); c["set"] = {"numbers_from_source": True}; c["slots"].append(frm("Source", "in", "you"))
 check("5 ...and with the slot it is fine", not probs([c])["problems"])
+c = ok_chk(); c["set"] = {"lines_match_source": True}; r = probs([c]); check("5 lines_match_source without a Source slot is named", has(r, "lines_match_source needs a slot called Source"), r["problems"])
+c = ok_chk(); c["set"] = {"lines_match_source": True}; c["slots"].append(frm("Source", "in", "you"))
+check("5 ...and with the slot it is fine too", not probs([c])["problems"])
 def svcard(st, slots=None, nxt=None):
     return card("sv", "@save_text", nxt or [W("@end", "saved"), W("@end", "exists"), W("@end", "bad_name"), W("@end", "empty")], [frm("Text", "in", "you"), fixed("Work folder", "work")] + (slots or []), st)
 def probs2(c):

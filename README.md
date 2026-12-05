@@ -13,6 +13,7 @@ Status: **alpha**. It works end to end on the author's Windows PC. Expect rough 
 
 ## What you can check before you trust it
 
+- **Piece by piece by default, several items together when useful.** A list step hands out one item at a time by default. Claude can set it to hand out several whole items together. A longer list then takes several rounds, up to `max_items` items in a run; an item larger than `max_chars` goes out alone and whole. The build rules tell Claude to add a check for one correctly numbered answer line per item. That check tests form; the job's tests must judge whether the answers are right.
 - **Every card shows its size before it runs.** The dashboard shows an estimate of each card's tokens next to the count measured on your model.
 - **The model can only choose a listed move.** On a pick card the local model answers with one letter or one line number, and code checks it. On a card that fills fields, the model server is asked to hold the answer to the named fields, and code checks each one. Anything else is asked again or stops. Its answer is never run as code.
 - **Cards the model answers can be tested on your own model, and tool steps in a sandbox.** A job can be run before it is validated, so check the state the page shows (validated, stale, validated with gaps, or not validated) and any gaps it lists before you run it.
@@ -31,24 +32,7 @@ Small local models invent facts when you hand them a whole job, but they pass na
 
 ## Measured so far
 
-| Local model | Runtime | Runs on | Tests passed (of 75) | Seconds per card: pick / write | Memory it took |
-|---|---|---|---|---|---|
-| Qwen 3.5 9B (q4) | Ollama | graphics card, TITAN V 12 GB | 75 | 0.4 / 0.5 | 5.6 GB on the card |
-| Qwen 3.5 9B (q4) | Lemonade, CUDA | graphics card, RTX 3070 8 GB | 69 | 0.15 / 0.34 | 5.3 GB on the card, 5.7 GB RAM |
-| Qwen 3.5 9B (q4) | Lemonade, Vulkan | graphics card, TITAN V 12 GB | 71 | 0.28 / 0.49 | 5.1 GB on the card, 10.5 GB RAM |
-| Qwen 3.5 9B (q4) | Lemonade, CPU | processor only, 20 threads | 71 | 1.2 / 3.6 | 8.6 GB RAM |
-| Qwen 3.5 9B (q4) | Ollama | processor only, 4 threads | 74 | 6.4 / 5.4 | 6.2 GB RAM |
-| Qwen 3.5 4B | Ollama | graphics card | 70 | 0.25 / 0.52 | 3.1 GB on the card |
-| Qwen 3.5 4B | Ollama | processor only, 4 threads | 69 | 3.5 / 3.9 | 3.2 GB RAM |
-| Qwen 3.5 2B | Ollama | processor only, 20 threads | 59 | 2.1 / 1.8 | 2.4 GB RAM |
-
-Measured December 4, 2026 on one desktop (Intel i7-12700KF, 64 GB RAM). Processor-only timings were noisy, because the machine was doing other work; the four-thread rows are clean reruns. Times are the median per test. They leave out the time to load the model and include up to three tries at an answer.
-
-**No graphics card and 16 GB of RAM:** the 4B (3.2 GB) and the 9B (6.2 GB) should both fit. We did not run on a 16 GB PC: the fit comes from memory use measured on this 64 GB PC. Held to 4 processor threads, a card takes about 3.5 to 6.5 seconds, so a job should run in minutes where a graphics card takes seconds (job times are estimates from the per-card times). The 9B kept its accuracy on the processor (74 of 75). The 4B passed 69 to 70. The 2B passed 59 and got 10 of 26 picks wrong on the graphics card and 11 of 26 on the processor, so the 4B is the smallest model we would run a job on.
-
-**Lemonade and Ollama:** the same 9B weights passed 69 to 71 on Lemonade and 75 on Ollama. The misses are write cards (and one pick on CUDA). We have not found the cause yet; the two runtimes format the chat differently. A tree's tests run on your own runtime before it is called validated, so a card that misses on your setup shows up there.
-
-How to read it: 75 saved tests from two made-up jobs, each test one card answered by the local model and judged by fixed rules (did it pick an allowed move, the right line, a short enough text). Same tests, same settings, every row. Times are the median per test on the machine named.
+On one desktop, a 9B model passes 69 to 75 of 75 saved tests on a graphics card (Lemonade and Ollama) at 0.15 to 0.5 seconds a card, and 71 to 74 on the processor alone. A second measurement runs the same model on an 8 GB card through four made-up tasks both ways: piece by piece, and the whole task in one request. The tables, the method and the limits are in [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md).
 
 ## Quick start
 
@@ -94,7 +78,7 @@ This is an alpha: the tool boundary stops mistakes in honestly written tools, no
 | `runtime` | `ollama`, or `openai` for any server that speaks the OpenAI chat API, such as Lemonade |
 | `host` | The server's address, for example `http://127.0.0.1:13305` (Lemonade) or `http://127.0.0.1:11434` (Ollama) |
 | `model` | The model's name on that server |
-| `window` | Context window in tokens (default 4096). Cards are sized to aim for it and the dashboard shows each card's size, but a full request is not guaranteed to fit |
+| `window` | Context window in tokens (default 4096). Cards are sized to aim for it and the dashboard shows each card's size. A size is an estimate (about four characters a token): a card whose text counts above the window is stopped before it is sent, and a run stops when the model server counts more than the window, but a full request is not guaranteed to fit |
 | `options` | Ollama only, optional: for example `{"num_gpu": 0}` to run on processor and memory only |
 | `request` | OpenAI-style servers only, optional: extra request fields |
 | `claude_model` | The Claude model used for building (default `sonnet`) |
@@ -106,7 +90,7 @@ This is an alpha: the tool boundary stops mistakes in honestly written tools, no
 
 ## Built with Lemonade
 
-This alpha is our entry for AMD's Lemonade Developer Challenge. Lemonade serves the local model for every card, and the engine switches between Lemonade and Ollama through `runtime`, `host` and `model`. The same saved tests run on both, and the table above reports each runtime separately. Lemonade: https://github.com/lemonade-sdk/lemonade
+This alpha is our entry for AMD's Lemonade Developer Challenge. Lemonade serves the local model for every card, and the engine switches between Lemonade and Ollama through `runtime`, `host` and `model`. The same saved tests run on both, and the table in [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md) reports each runtime separately. Lemonade: https://github.com/lemonade-sdk/lemonade
 
 ## Layout
 

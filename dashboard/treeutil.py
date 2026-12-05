@@ -239,7 +239,7 @@ def fills_problems(b, label):
     if "lines" in b:
         if k != "write": P.append("%s has lines, but only a write card can have lines." % label)
         elif isinstance(b.get("fields"), list) and b["fields"]: P.append("%s has both fields and lines; a card that fills fields has one line for each field." % label)
-        elif not _whole_ok(b["lines"], 1, 12): P.append("%s has lines set to %s; it must be a whole number from 1 to 12." % (label, json.dumps(b["lines"])))
+        elif not _whole_ok(b["lines"], 1, 100): P.append("%s has lines set to %s; it must be a whole number from 1 to 100." % (label, json.dumps(b["lines"])))
     return P
 
 def back_path_cards(adj, byid, b):
