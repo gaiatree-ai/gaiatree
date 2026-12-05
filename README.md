@@ -1,24 +1,30 @@
 # GaiaTree
 
-**A compiler for AI agent workflows. Claude builds your workflow once as a tree of small, tested steps, and a small local model runs it on the PC you already own.**
+**An open-source compiler for running agentic workflows locally on any machine.**
 
-You describe a job in plain words. Claude Code compiles it once into small steps that can be tested on your own model. Finished jobs can run repeatedly on your own computer without Claude. The measurements below include an 8 GB graphics card and processor-only runs on one desktop. Runs have no cloud charges when the model runs locally and the job uses no paid cloud services.
+## What it is
 
-Use it for work that repeats, for example:
+- You describe a job in plain words, or point the compiler to an existing project or chat folder.
+- The Claude Code Wrapper builds it into a tree of small, tested steps.
+- From then on, a small local model served by Lemonade runs those steps on your own computer. No external LLM needed.
+
+Use it for work that repeats, on a schedule if you like, for example:
 - read the new files in a folder each morning and pull out the facts you track
 - read a list of web pages you allow and write a short dated summary
 - sort what comes in and draft the replies, with a stop for your yes before anything is sent
 
-Build it once with Claude, run it forever on the computer you already own.
+## How it uses Lemonade
 
-Status: **alpha**. It works end to end on the author's Windows PC. Expect rough edges.
+- GaiaTree checks your PC and suggests a model. Lemonade sets up the engine to run it fast on your hardware.
+- Every step the model handles goes through Lemonade, one small question at a time, and code checks that each answer is an allowed move or the right form.
 
-## What it does
+## Why it matters
 
-- You describe a job in plain words, or point GaiaTree at a folder a Claude Code session already works out of.
-- Claude Code builds a tree of small steps (cards) for the job, plus the small tools those steps call, and tests them.
-- From then on a small local model on your own PC runs the job. It never handles the whole job at once: on each card it only picks the next allowed step or writes one short piece of text. A fixed program does everything else.
-- Jobs can repeat on a schedule (loops). A local model is slower than the cloud but costs nothing per run, so the work that suits it is the work that repeats.
+- Perplexity's and OpenClaw's local agent setups for RTX PCs ask for 24 GB of graphics memory, unattainable for most people. GaiaTree is built for the cards people already have, and for PCs with no graphics card.
+- Tested on an 8 GB graphics card and on the processor alone, and built to fit PCs with 16 GB of RAM.
+- Open source under Apache 2.0.
+
+Status: **alpha**. It works end to end on the author's Windows PC; other systems come later. Expect rough edges.
 
 ## What you can check before you trust it
 
@@ -28,7 +34,7 @@ Status: **alpha**. It works end to end on the author's Windows PC. Expect rough 
 - **Cards the model answers can be tested on your own model, and tool steps in a sandbox.** A job can be run before it is validated, so check the state the page shows (validated, stale, validated with gaps, or not validated) and any gaps it lists before you run it.
 - **The numbers are published per runtime and per machine**, processor-only included (below).
 
-## Why
+## Why small steps work
 
 Small local models invent facts when you hand them a whole job, but they pass narrow, checked steps. So the trust moves from the model to the structure around it: Claude builds and tests the steps once, and the local model only chooses among moves the card allows. A finished tree runs with no Claude. It also runs with no cloud when your model server and the tools you grant are local; a remote server address or a tool you let use the network does reach out.
 
