@@ -1,6 +1,6 @@
 # Contributing to GaiaTree
 
-Issues and pull requests are welcome. Bug reports, new cards, new trees, runtime support, docs and test results from your own hardware all help.
+Issues and pull requests are welcome. Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md). Bug reports, new cards, new trees, runtime support, docs and test results from your own hardware all help.
 
 ## Before you open a pull request
 

@@ -1045,10 +1045,10 @@ function renderGrants() {
   box.appendChild(h("label", { class: "fld" }, h("span", { class: "lbl", text: "Programs they may start" }), pr));
   box.appendChild(h("label", { class: "pitem" }, nw, h("span", { text: "They may use the network (without this, a tool cannot reach any address, the local model server included; the engine's own model calls are not affected)" })));
   box.appendChild(h("h3", { text: "What this job may do in the browser" }));
-  box.appendChild(h("div", { class: "mute", text: "The web step reads pages in a browser window of its own, where you sign in yourself. Only you can change this; Claude cannot." }));
+  box.appendChild(h("div", { class: "mute", text: "The web step reads pages in a browser window of its own, where you sign in yourself. The step itself does not click, type or submit, and it hands on only pages that end on a site listed here. It is not a network filter: redirects can load other sites before the step refuses their content, and page scripts can send requests or change something in an account you are signed in to. Only you can change this; Claude cannot." }));
   var bw = h("textarea", { rows: "3", "aria-label": "Sites this job may open in the browser", placeholder: "One site name per line, such as example.org (it covers its subdomains). Empty: none." }); bw.value = arr((g.browser || {}).sites).join(NL);
   box.appendChild(h("label", { class: "fld" }, h("span", { class: "lbl", text: "Sites this job may open in the browser" }), bw));
-  [["Read only", true, ""], ["May click and type", false, "in a later version"], ["May submit or send", false, "in a later version"], ["May sign in for you", false, "never in this version: the step stops and asks you to sign in yourself"]].forEach(function (x) {
+  [["Read only", true, ""], ["May click and type", false, "in a later version"], ["May submit or send", false, "in a later version"], ["May sign in for you", false, "never in this version: a sign-in page gives the result sign_in, and the job must wire it to a stop that asks you to sign in yourself"]].forEach(function (x) {
     var cb = h("input", { type: "checkbox", "aria-label": x[0] }); cb.checked = x[1]; cb.disabled = true;
     box.appendChild(h("label", { class: "pitem" }, cb, h("span", { text: x[0] }), x[2] ? h("small", { class: "mute", text: "(" + x[2] + ")" }) : null));
   });
