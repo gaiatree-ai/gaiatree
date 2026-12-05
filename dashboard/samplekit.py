@@ -4,9 +4,17 @@
 #   save_sample: builds a real .xlsx (sheets of rows of cells) or .docx (paragraphs) with zipfile + XML, or saves text. Used by the builder's save_sample tool.
 #   read_text:   reads a sample file back as plain text (.xlsx -> cells, .docx -> paragraphs, anything else -> its text), capped. Used by the test writer's read_sample tool.
 # A sample lives in <job>\samples\<card id>\<file>. Samples hold made-up data only.
-import io, os, re, zipfile
+import io, os, re, time, zipfile
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
+
+def replace_file(tmp, path):
+    """os.replace, tried again for a moment when Windows refuses it because another program has the file open (a sync client, antivirus, the search indexer)"""
+    for k in range(40):
+        try: return os.replace(tmp, path)
+        except PermissionError:
+            if k == 39: raise
+            time.sleep(0.02 * (k + 1))
 
 TEXT_EXT = {".txt", ".csv", ".tsv", ".json", ".md", ".xml", ".html", ".htm", ".log", ".ini", ".cfg", ".yaml", ".yml", ".ics", ".eml"}
 BIN_EXT = {".xlsx", ".docx"}
@@ -158,7 +166,7 @@ def save_sample(job_dir, cid, rel, kind=None, text=None, sheets=None, paragraphs
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "wb") as f: f.write(data)
-    os.replace(tmp, path)
+    replace_file(tmp, path)
     return {"file": rel, "bytes": len(data)}
 
 def list_files(job_dir, cid):

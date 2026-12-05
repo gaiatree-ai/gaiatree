@@ -54,6 +54,14 @@ class engine_io:
     def __enter__(self): _TL.d = getattr(_TL, "d", 0) + 1
     def __exit__(self, *e): _TL.d -= 1
 
+def replace_file(tmp, path):
+    """os.replace, tried again for a moment when Windows refuses it because another program has the file open (a sync client, antivirus, the search indexer)"""
+    for k in range(40):
+        try: return os.replace(tmp, path)
+        except PermissionError:
+            if k == 39: raise
+            time.sleep(0.02 * (k + 1))
+
 def atomic_write(path, text):
     """Writes to a temp file in the same folder, flushes it to disk, then replaces the target: a reader sees the old file or the new one, never half."""
     tmp = "%s.tmp.%d" % (path, os.getpid())
@@ -61,7 +69,7 @@ def atomic_write(path, text):
         try:
             with open(tmp, "w", encoding="utf-8") as f:
                 f.write(text); f.flush(); os.fsync(f.fileno())
-            os.replace(tmp, path)
+            replace_file(tmp, path)
         except BaseException:
             try: os.remove(tmp)
             except OSError: pass
@@ -276,7 +284,7 @@ def atomic_write_bytes(path, b):
     tmp = "%s.tmp.%d" % (path, os.getpid())
     with engine_io():
         with open(tmp, "wb") as f: f.write(b); f.flush(); os.fsync(f.fileno())
-        os.replace(tmp, path)
+        replace_file(tmp, path)
 
 def open_revision(rev_dir):
     """The snapshot's rev.json after checking that its files are still the ones recorded. None when there is no complete snapshot."""
@@ -759,6 +767,8 @@ def main():
             S["gate"] = dict({"occurrence": S["step"], "card": card["id"], "kind": kind}, **(extra or {}))
             S["step"] -= 1   # the stop is not a finished step: the answered card is the same step when the run continues
             save(); print("WAITING: " + card["label"] + " | " + json.dumps(shows, ensure_ascii=False) + " | occurrence %d" % S["gate"]["occurrence"], flush=True)
+            if S["gate"].get("fields"):   # a stop that asks for values: the names to give (--answer fill --values), each with its question
+                print("NEEDS: " + "; ".join(f["name"] + ((" (" + f["ask"] + ")") if f.get("ask") else "") + (" (optional)" if f.get("optional") else "") for f in S["gate"]["fields"]) + " | answer with --answer fill --values and exactly these names", flush=True)
             event(card, "gate", "waiting", shows=shows, extra={"say": say_text, "buttons": buttons, "occurrence": S["gate"]["occurrence"], "gate_kind": kind, **({"fields": S["gate"]["fields"]} if "fields" in S["gate"] else {})})
         def refuse(card, why):
             print("REFUSED: " + why, flush=True)

@@ -7,8 +7,16 @@
 #   a step function is  fn(slots, settings, ctx) -> (status, values)
 #   ctx: job_dir, run_dir, card (the card's id), state (a dict saved with the run, for this card only), io (the engine's own file work),
 #        lock (the ledger's kind of lock around a file), append (the engine's own line append), today (optional: a date for tests)
-import datetime, hashlib, json, os, re, urllib.parse
+import datetime, hashlib, json, os, re, time, urllib.parse
 import browser
+
+def replace_file(tmp, path):
+    """os.replace, tried again for a moment when Windows refuses it because another program has the file open (a sync client, antivirus, the search indexer)"""
+    for k in range(40):
+        try: return os.replace(tmp, path)
+        except PermissionError:
+            if k == 39: raise
+            time.sleep(0.02 * (k + 1))
 
 PREFIX = "@"
 LEDGER_FILE = "ledger.jsonl"          # the one-time ledger of the job (and, in a run folder, of the run)
@@ -215,7 +223,7 @@ def _save_text(slots, st, ctx):
         tmp = "%s.tmp.%d" % (target, os.getpid())
         try:
             with open(tmp, "wb") as f: f.write(payload); f.flush(); os.fsync(f.fileno())
-            os.replace(tmp, target)
+            replace_file(tmp, target)
         except BaseException:
             try: os.remove(tmp)
             except OSError: pass

@@ -26,6 +26,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 ARGS = None
 TOKEN = secrets.token_urlsafe(32)   # new at every start: the page gets it from the page request itself, the Claude tools get it in their MCP config (see claude_cmd_base)
+def handed_token(t):
+    """the token gaiatree.py serve made for this start (in GAIATREE_SERVER_TOKEN, taken out of this process's environment at once so no child inherits it), when it is a long url-safe text; else None"""
+    return t if isinstance(t, str) and re.fullmatch(r"[A-Za-z0-9_-]{32,200}", t) else None
+TOKEN = handed_token(os.environ.pop("GAIATREE_SERVER_TOKEN", None)) or TOKEN
 TEST_GRANTS = {}   # a test writer's token -> the job it was made for. One token per pass: made when the pass starts, removed when it ends. Accepted only for the routes the test writer's tools use (TEST_ROUTES), on that job
 TEST_ROUTES = {("GET", "info"), ("GET", "tests/targets"), ("GET", "samples/read"), ("POST", "tests/save"), ("POST", "tests/dispute/answer")}
 DISPUTE_REVIEW = {}   # job id -> the ids of the disputed tests the test writer may answer right now (set only while the loop's dispute stage runs); nothing else can withdraw a test
@@ -1604,7 +1608,8 @@ def loop_view(L):
 
 def loop_persist(j, L): write_json_atomic(os.path.join(tests_dir(j), "validation.json"), loop_view(L))
 
-def start_validate(j, after_turn=None):
+def start_validate(j, after_turn=None, fixes=True):
+    """fixes False: the builder works outside the dashboard (gaiatree.py validate). The loop then starts no builder pass: no fix rounds and no notes pass; it ends with the failures and notes for that builder"""
     with LOCK:
         if claude_working() or any_alive() or tests_busy(): return 409, {"error": "Claude, a run or a test run is active. Wait for it to finish or stop it."}
         if not claude_exe(): return 400, {"error": "Claude Code is not installed on this computer."}
@@ -1613,6 +1618,7 @@ def start_validate(j, after_turn=None):
         L = LOOPS[j.id] = {"active": True, "stop": False, "st": None, "state": "running", "reason": None, "after_turn": after_turn or last_turn_id(j), "stage": None, "round": 0,
                            "fix_rounds": max(0, int(R.load_settings().get("fix_rounds", 3))), "stages": [], "failing": [], "counts": None, "problems": [], "passes": 0, "cost": 0.0,
                            "started": datetime.now().isoformat(timespec="seconds"), "ended": None, "untested": []}
+        if not fixes: L.update(fixes=False, fix_rounds=0)
         try:
             os.makedirs(tests_dir(j), exist_ok=True); loop_persist(j, L)
             threading.Thread(target=validate_loop, args=(j, L), daemon=True).start()
@@ -1665,6 +1671,17 @@ def validate_loop(j, L):
         return None
     try:
         tried = set(); notes_done = False; forced = set(); disputes_done = False
+        if L.get("fixes") is False:   # the builder works outside the dashboard (gaiatree.py validate): no builder pass here; the tests it disputed since the last validation go to the test writer first, once
+            notes_done = True; asked = TK.awaiting_writer(td)
+            if asked:
+                disputes_done = True; stage("reviewing", disputes=len(asked)); ids = [t["id"] for t, _ in asked]; DISPUTE_REVIEW[j.id] = set(ids)
+                try: row, result, tid = loop_pass(j, L, "tests", disputes_message(asked))
+                finally: DISPUTE_REVIEW.pop(j.id, None)
+                bad = pass_state(row, result); dd = TK.disputes(td); tv = claude_turn_view(j, tid, False, "loop")
+                gone = [k for k in ids if (dd.get(k + "~withdrawn") or {}).get("status") == "withdrawn"]; kept = [k for k in ids if (dd.get(k) or {}).get("writer_says") == "keep"]; names = {t["id"]: t["name"] for t, _ in asked}
+                L["stages"].append({"kind": "disputes", "asked": len(ids), "withdrawn": [names[k] for k in gone], "kept": [names[k] for k in kept], "unanswered": [names[k] for k in ids if k not in gone and k not in kept], "reply": clip(tv["reply"], 1500)}); loop_persist(j, L)
+                if bad: return end(*bad)
+                if L["stop"]: return end("stopped", "Stopped.")
         while True:
             T = load_tree(j); saved = TK.load(td)
             need = [t for t in TK.all_targets(T, saved, tool_names(j)) if (t["needs_tests"] and (t["id"], t["interface_hash"]) not in tried) or (t["id"] in forced and ("forced", t["id"], t["interface_hash"]) not in tried)]
@@ -1731,6 +1748,7 @@ def validate_loop(j, L):
                 vd = tk_validity(j)   # validated only with enough current tests, a current result for each, no failures and no dispute waiting
                 if vd["state"] == "validated_gaps": L["gaps"] = vd["gaps"]; return end("validated_gaps", vd["label"])
                 return end("validated") if vd["state"] == "validated" else end("failing", vd["label"])
+            if L.get("fixes") is False: return end("failing", ("%s failed" % plural_n(len(fails), "test") + (" and the job check finds problems" if problems else "") if fails else "The job check finds problems") + ". The builder fixes them outside the dashboard, then validates again.")
             if L["round"] >= L["fix_rounds"]: return end("failing", "%d tests still fail after %d fix rounds." % (len(fails), L["fix_rounds"]) if fails else "The job check still finds problems after %d fix rounds." % L["fix_rounds"])
             if L["stop"]: return end("stopped", "Stopped.")
             L["round"] += 1; stage("fixing"); freeze_failures(j, fails); before = tree_sig(load_tree(j)); disp = set(TK.disputes(td)); files_before = tool_files_sig(j)
@@ -1756,7 +1774,7 @@ def validate_loop(j, L):
     except Exception as ex:
         end("error", "%s: %s" % (type(ex).__name__, ex))
 
-def do_validate(j, b): return start_validate(j, last_turn_id(j))
+def do_validate(j, b): return start_validate(j, last_turn_id(j), fixes=b.get("fixes") is not False)   # fixes false: gaiatree.py validate, whose builder fixes outside the dashboard
 
 def api_validation(j):
     """the loop's live state (or the saved end state), plus the disputes that are open now"""

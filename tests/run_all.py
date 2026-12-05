@@ -8,7 +8,7 @@ import os, re, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _gt
 
-SCRIPTS = ("test_engine.py", "test_dashboard.py", "test_tooltests.py", "test_fills.py", "test_steps.py", "test_browser.py")
+SCRIPTS = ("test_engine.py", "test_dashboard.py", "test_tooltests.py", "test_fills.py", "test_steps.py", "test_browser.py", "test_compiler.py")
 NEEDS_DASHBOARD = ("test_dashboard.py", "test_tooltests.py", "test_steps.py")
 TOTALS = re.compile(r"^(\d+) checks, (\d+) passed, (\d+) failed, (\d+) skipped\s*$", re.M)
 

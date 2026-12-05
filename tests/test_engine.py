@@ -920,6 +920,43 @@ check("13 a control folder granted as an extra write root is still blocked, and 
 srvx.shutdown(); srvx.server_close()   # the fake server of sections 11 and 13 stops here
 # cleanup of leftovers outside jobs
 srv.shutdown(); srv.server_close()
+
+# =====================================================================  14  a save survives another program holding the file for a moment (Windows)
+import tempfile as _tf14, steps as ST14
+from unittest import mock as _m14
+sys.path.insert(0, os.path.join(POC, "dashboard")); import samplekit as SK14
+d14 = _tf14.mkdtemp(prefix="gt_replace_")
+_real14 = os.replace
+def _flaky14(n):
+    left = [n]
+    def f(a, b):
+        if left[0] > 0: left[0] -= 1; raise PermissionError(5, "Access is denied")
+        return _real14(a, b)
+    return f
+import gaiatree as G14
+for name14, p14, fn14, expected14 in (
+    ("runner.atomic_write", os.path.join(d14, "text.txt"), lambda p: R.atomic_write(p, "new"), "new"),
+    ("runner.atomic_write_bytes", os.path.join(d14, "bytes.txt"), lambda p: R.atomic_write_bytes(p, b"new"), "new"),
+    ("steps._save_text", os.path.join(d14, "work", "saved.txt"),
+     lambda p: ST14._save_text({"Text": "new"}, {"file": os.path.basename(p), "mode": "replace", "ending": ""}, {"job_dir": d14}), "new"),
+    ("samplekit.save_sample", os.path.join(d14, "samples", "card", "sample.txt"),
+     lambda p: SK14.save_sample(d14, "card", os.path.basename(p), text="new"), "new"),
+    ("gaiatree.write_json", os.path.join(d14, "config.json"), lambda p: G14.write_json(p, "new"), '"new"')):
+    os.makedirs(os.path.dirname(p14), exist_ok=True)
+    with open(p14, "w", encoding="utf-8") as f: f.write("old")
+    error14 = None
+    with _m14.patch("os.replace", _flaky14(3)), _m14.patch("time.sleep", lambda s: None):
+        try: fn14(p14)
+        except PermissionError as ex: error14 = str(ex)
+    with open(p14, encoding="utf-8") as f: actual14 = f.read()
+    check("14 %s: the real save caller survives three refused renames" % name14, error14 is None and actual14 == expected14, error14 or actual14)
+p14 = os.path.join(d14, "always.txt"); open(p14, "w").write("old"); raised14 = False
+with _m14.patch("os.replace", _flaky14(1000)), _m14.patch("time.sleep", lambda s: None):
+    try: R.atomic_write(p14, "new")
+    except PermissionError: raised14 = True
+check("14 a rename that is refused every time still fails in the end, leaves the old text and no temp file", raised14 and open(p14).read() == "old" and not [n for n in os.listdir(d14) if n.startswith("always.txt.tmp")], os.listdir(d14))
+shutil.rmtree(d14, ignore_errors=True)
+
 _gt.cleanup_temps()
 
 print("\n%d checks, %d passed, %d failed, %d skipped" % (len(PASSED) + len(FAILS), len(PASSED), len(FAILS), len(SKIPPED)))

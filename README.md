@@ -56,6 +56,7 @@ Afterwards, start it with `start.cmd`. What the setup script checks and writes, 
 - [Settings](docs/SETTINGS.md)
 - [What keeps it safe](docs/SAFETY.md)
 - [Measured so far](docs/MEASUREMENTS.md): the saved tests on a graphics card and on the processor alone, piece by piece against the whole task, the method and the limits
+- [The compiler](docs/COMPILER.md): build a job from an existing program in your own Claude Code, with a skill and `gaiatree.py`, and export it to run with no dashboard
 
 ## Contributing, security, license
 

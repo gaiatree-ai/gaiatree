@@ -38,3 +38,4 @@ Small local models invent facts when you hand them a whole job, but they pass na
 | `dashboard/` | The local web page and its server, the tools Claude Code is given, the write guard, the test kit |
 | `kit/` | The instructions Claude Code follows when it builds cards and when it writes tests |
 | `jobs/` | Your jobs, on your computer only (not in the repository) |
+| `gaiatree.py`, `skill/` | The compiler: a command line and a Claude Code skill that build a job from an existing program in your own Claude Code, with the dashboard's server, tools and kit (see [the compiler](COMPILER.md)) |
