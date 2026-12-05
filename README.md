@@ -1,6 +1,15 @@
 # GaiaTree
 
-**Build it once with Claude, run it forever on the computer you already own.**
+**A compiler for AI agent workflows. Claude builds your workflow once as a tree of small, tested steps, and a small local model runs it on the PC you already own.**
+
+You describe a job in plain words. Claude Code compiles it once into small steps that can be tested on your own model. Finished jobs can run repeatedly on your own computer without Claude. The measurements below include an 8 GB graphics card and processor-only runs on one desktop. Runs have no cloud charges when the model runs locally and the job uses no paid cloud services.
+
+Use it for work that repeats, for example:
+- read the new files in a folder each morning and pull out the facts you track
+- read a list of web pages you allow and write a short dated summary
+- sort what comes in and draft the replies, with a stop for your yes before anything is sent
+
+Build it once with Claude, run it forever on the computer you already own.
 
 Status: **alpha**. It works end to end on the author's Windows PC. Expect rough edges.
 
