@@ -1139,6 +1139,19 @@ for root16, dirs16, files16 in os.walk(POC):
             if re.search(r"0x0*8\b(?!0)|DETACHED_PROCESS\s*[|=)]", src16.replace("CREATE_NO_WINDOW", "")): det16.append(os.path.relpath(os.path.join(root16, f16), POC))
 check("16 nothing but the browser window starts with no console (DETACHED_PROCESS), so its children cannot open windows", not det16, det16)
 
+# ---- 17: the run's GRANTS line lists each work folder once, in a stable order
+folders17 = ["files", "zdir", "adir", "files", "zdir", "adir"] * 2 + (["FILES", "Zdir"] if os.name == "nt" else [])   # a dozen-plus cards name the same few folders (on Windows also in another case)
+blocks17 = [dict(tool("c%d" % i, "w_wf", [W("c%d" % (i + 1) if i < len(folders17) - 1 else "@end", "ok")]), slots=[{"name": "Work folder", "who": "fixed", "value": f17, "send": False}]) for i, f17 in enumerate(folders17)]
+d17 = mkjob("t_g_grants", {"title": "t", "start": "c0", "blocks": blocks17}, "import os\nHERE=os.path.dirname(os.path.abspath(__file__))\ndef w_wf(slots):\n    os.makedirs(os.path.join(HERE, slots['Work folder']), exist_ok=True)\n    open(os.path.join(HERE, slots['Work folder'], 'x'), 'w').write('1'); return 'ok', {}\n")
+rc17, out17 = run(d17, "r1"); line17 = [l for l in state(d17, "r1")["log"] if l.startswith("GRANTS")]
+items17 = re.match(r"GRANTS: write only in (.*?) \| programs:", line17[0]).group(1).split(", ") if line17 else []
+keys17 = [os.path.normcase(os.path.normpath(os.path.realpath(x))) for x in items17]
+check("17 a run of %d cards that name 3 work folders lists each folder once in its GRANTS line (the job's own work folder, then the three)" % len(folders17), state(d17, "r1")["at"] == "@end" and len(items17) == 4 and len(set(keys17)) == 4 and os.path.normcase(items17[0]) == os.path.normcase(os.path.join(d17, "work")), items17)
+check("17 ...the others in a stable order (sorted, so the same job always prints the same line)", keys17[1:] == sorted(keys17[1:]) and [os.path.basename(x).lower() for x in items17[1:]] == ["adir", "files", "zdir"], items17)
+rc17b, out17b = run(d17, "r2"); line17b = [l for l in state(d17, "r2")["log"] if l.startswith("GRANTS")]
+check("17 ...and a second run of the same job prints the very same line", line17b == line17 and bool(line17), (line17, line17b))
+check("17 the guard is unchanged: the tools wrote in all three folders", all(os.path.exists(os.path.join(d17, f_, "x")) for f_ in ("files", "zdir", "adir")), os.listdir(d17))
+
 _gt.cleanup_temps()
 
 print("\n%d checks, %d passed, %d failed, %d skipped" % (len(PASSED) + len(FAILS), len(PASSED), len(FAILS), len(SKIPPED)))

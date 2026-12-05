@@ -427,6 +427,7 @@ def api_runs(j):
     out = []
     for rid in list_run_ids(j):
         meta = read_json(os.path.join(run_dir(j, rid), "meta.json"), {}); ev = read_events(j, rid)
+        if not ev and not os.path.isfile(os.path.join(run_dir(j, rid), "state.json")) and not alive(j, rid): continue   # an empty folder (a test or a clean-up left it): nothing ran in it, so it is not a run to list
         out.append(dict({"id": rid, "kind": meta.get("kind", "run"), "started": meta.get("started"), "start": meta.get("start"),
                          "request": meta.get("request"), "status": status_of(j, rid, meta, ev)}, **totals(ev)))
     return out
@@ -738,7 +739,7 @@ def new_job_id():
     while os.path.exists(os.path.join(ARGS.jobs, jid)): k += 1; jid = "job-%s%d" % (s, k)
     return jid
 
-def do_create_job(b):
+def do_create_job(b, who="page"):
     if not ARGS.jobs: return 400, {"error": "This dashboard was started for one job, so it cannot add jobs."}
     src, err = check_source(b.get("source"))
     if err: return 400, {"error": err}
@@ -749,6 +750,7 @@ def do_create_job(b):
         TU.atomic_write_text(os.path.join(d, "tools.py"), "# Tools for this job: one function per tool step, taking exactly `slots` and returning (status, values).\n")
         meta = {"source": src, "created": datetime.now().isoformat(timespec="seconds")}
         if request: meta["request"] = request
+        if who == "claude-tools" and b.get("compiler") is True: meta["compiler"] = True   # a Claude Code chat on this computer builds this job through gaiatree.py: the Build tab says so
         write_json_atomic(os.path.join(d, "job.json"), meta)
         write_json_atomic(os.path.join(d, "tree.json"), {"title": title, "start": "", "blocks": [], "rev": 0})   # last: a job exists once its tree does
     return 200, {"id": jid, "title": title, "source": src}
@@ -789,7 +791,7 @@ def clean_allow(a):
     return out, None
 
 def do_grants(j, b):
-    """What this job's tools may do. Only the page sets it (the route refuses the Claude tools), and only with the job's name typed back as the confirmation."""
+    """What this job may do (the page). Only the page sets it (the route refuses the Claude tools), and only with the job's name typed back as the confirmation."""
     if not isinstance(b.get("confirm"), str) or b["confirm"].strip() not in (j.id, str((read_json(j.tree, {}) or {}).get("title") or "").strip()): return 400, {"error": "Type the job's name to confirm the change."}
     a, err = clean_allow(b.get("allow"))
     if err: return 400, {"error": err}
@@ -1882,7 +1884,7 @@ def api_claude(j):
     try: ids = sorted(n[:-6] for n in os.listdir(os.path.join(claude_dir(j), "turns")) if n.endswith(".jsonl") and TURN_ID.match(n[:-6]))[-50:]
     except Exception: ids = []
     L = LOOPS.get(j.id); tr = TESTRUN.get(j.id) or {}
-    return {"working": bool(cur) or bool(L and L.get("active")) or bool(tr.get("running")), "session": claude_session(j), "source": job_source(j), "plan": read_plan(j), "turns": [claude_turn_view(j, i, i == cur) for i in ids],
+    return {"working": bool(cur) or bool(L and L.get("active")) or bool(tr.get("running")), "session": claude_session(j), "source": job_source(j), "plan": read_plan(j), "compiler": job_meta(j).get("compiler") is True, "turns": [claude_turn_view(j, i, i == cur) for i in ids],
             "loop": api_validation(j), "validity": api_validity(j), "tests_running": {"running": bool(tr.get("running")), "done": tr.get("done"), "total": tr.get("total")}}
 
 def claude_rows(j):
@@ -2381,7 +2383,7 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/scan": code, obj = do_scan(body); return self.send(code, obj)
             if path == "/api/browse": code, obj = do_browse(body); return self.send(code, obj)
             if path == "/api/browser/open": code, obj = do_browser_open(self.who()); return self.send(code, obj)
-            if path == "/api/jobs": code, obj = do_create_job(body); return self.send(code, obj)
+            if path == "/api/jobs": code, obj = do_create_job(body, self.who()); return self.send(code, obj)
             if path == "/api/loops": code, obj = do_loop_create(body); return self.send(code, obj)
             m = re.match(r"^/api/loops/([A-Za-z0-9._-]+)(/run|/delete)?$", path)
             if m:

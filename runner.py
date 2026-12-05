@@ -260,8 +260,12 @@ def install_guard(job_dir, run_dir, cfg, allow, extra_work=()):
         sys.addaudithook(_audit); sys._gaiatree_guard = True
         _wrap_sqlite()
     bg, _bp = BR.browser_grant(allow)
+    shown, seen = [], set()   # the line lists each folder once: the job's own work folder first, then the others in a stable order; paths are compared the way the file system does (normcase: case-blind on Windows)
+    for p in [os.path.join(job_dir, "work")] + sorted(list(extra_work) + gw, key=lambda x: (os.path.normcase(os.path.normpath(_canon(x) or x)), x)):
+        k = os.path.normcase(os.path.normpath(_canon(p) or p))
+        if k not in seen: seen.add(k); shown.append(p)
     return "GRANTS: write only in %s | programs: %s | network: %s | browser: %s (only the engine's own model calls, to %s, and the browser step's own page reads are outside the guard)" % (
-        ", ".join([os.path.join(job_dir, "work")] + list(extra_work) + gw), ", ".join(sorted(progs)) or "none", "yes" if net else "no", BR.browser_text(bg), cfg["host"])
+        ", ".join(shown), ", ".join(sorted(progs)) or "none", "yes" if net else "no", BR.browser_text(bg), cfg["host"])
 
 # ---------- the revision a run is pinned to
 def _sha(b): return hashlib.sha256(b).hexdigest()

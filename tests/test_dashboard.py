@@ -752,7 +752,7 @@ try:
 
     # ------------------------------------------------------------ item 11: the page
     pg = page.decode("utf-8")
-    for want in ("Check structure", "Write tests and validate with Claude", "Try this card on the local model", "Create job and ask Claude to list the steps", "What this job's tools may do", "Advice for this approval step", "This run stopped", "nv-chat", "max-width: 900px"):
+    for want in ("Check structure", "Write tests and validate with Claude", "Try this card on the local model", "Create job and ask Claude to list the steps", "What this job may do", "Advice for this approval step", "This run stopped", "nv-chat", "max-width: 900px"):
         check("11 the page has the text: " + want, want in pg, "")
     check("11 the Validate button is never hidden (always in the accessibility tree) and has a stable name", 'id="valBtn" aria-label="Write tests and validate with Claude"' in pg and "$(" + chr(34) + "valBtn" + chr(34) + ").hidden" not in pg, "")
     check("11 the page checks the job id of late answers (japi)", "function japi(" in pg and "er.stale = true" in pg, "")
@@ -995,6 +995,34 @@ try:
         check("13 offline readiness probes never use the configured model server", _offline_urls == ["http://127.0.0.1:0/api/tags"], _offline_urls)
     finally:
         shutil.rmtree(_offline_dir, ignore_errors=True)
+
+    # ======================================================  14  the first minute: empty run folders, the Claude Code chat's note, the tab a job opens on, one name for the permission page
+    jid14 = make_job("Do a made-up thing."); created.append(jid14); rd14 = os.path.join(JOBS, jid14, "runs")
+    for n14 in ("20261205-100001", "20261205-100002", "20261205-100003", "20261205-100004"): os.makedirs(os.path.join(rd14, n14), exist_ok=True)
+    json.dump({"kind": "run", "started": "2026-12-05T10:00:02", "request": "meta only"}, open(os.path.join(rd14, "20261205-100002", "meta.json"), "w"))
+    json.dump({"kind": "run", "started": "2026-12-05T10:00:03", "request": "has a state"}, open(os.path.join(rd14, "20261205-100003", "meta.json"), "w")); json.dump({"at": "@end", "log": []}, open(os.path.join(rd14, "20261205-100003", "state.json"), "w"))
+    json.dump({"kind": "run", "started": "2026-12-05T10:00:04", "request": "has an event"}, open(os.path.join(rd14, "20261205-100004", "meta.json"), "w")); open(os.path.join(rd14, "20261205-100004", "events.jsonl"), "w").write(json.dumps({"kind": "stop", "result": "finished", "card": "x", "t": "2026-12-05T10:00:05"}) + chr(10))
+    ids14 = [x["id"] for x in api("GET", jp(jid14, "runs"))[1]]
+    check("14 the run list leaves out run folders with neither a state file nor any event (an empty folder, one with only a meta file)", "20261205-100001" not in ids14 and "20261205-100002" not in ids14, ids14)
+    check("14 ...and keeps the ones that have a state file or an event", "20261205-100003" in ids14 and "20261205-100004" in ids14, ids14)
+    # a job made by gaiatree.py new is marked in job.json, and only the builder's own client can mark it
+    s, r = api("POST", "/api/jobs", {"title": "zz-test", "compiler": True}, {"X-GaiaTree-Client": "claude-tools"}); jc14 = r["id"]; created.append(jc14)
+    s, r = api("POST", "/api/jobs", {"title": "zz-test", "compiler": True}); jp14 = r["id"]; created.append(jp14)
+    mk14 = lambda j: json.load(open(os.path.join(JOBS, j, "job.json"), encoding="utf-8"))
+    check("14 a job the compiler makes (the builder's client sends compiler) has compiler true in its job.json, and the page's Claude data says so", mk14(jc14).get("compiler") is True and api("GET", jp(jc14, "claude"))[1].get("compiler") is True, mk14(jc14))
+    check("14 a job made on the page, even if the body says compiler, and an old job without the field show nothing new", "compiler" not in mk14(jp14) and api("GET", jp(jp14, "claude"))[1].get("compiler") is False and api("GET", jp(jid14, "claude"))[1].get("compiler") is False, mk14(jp14))
+    pg14 = open(os.path.join(DASH, "index.html"), encoding="utf-8").read()
+    check("14 the note sits above the message box, in the page's own place, and says what it must", pg14.index('id="cnote"') < pg14.index('id="composer"') and "A Claude Code chat on this computer is building this job" in pg14 and "starts a separate Claude pass" in pg14, "")
+    check("14 the permission page has one name, What this job may do, on the button, the page title and the page; the browser part is a subheading In the browser", pg14.count('"What this job may do"') >= 3 and 'text: "In the browser"' in pg14 and "What this job's tools may do" not in pg14 and "What this job may do in the browser" not in pg14, pg14.count('"What this job may do"'))
+    stale14 = [os.path.relpath(os.path.join(r_, f_), POC) for r_, d_, fs_ in os.walk(POC) for f_ in fs_ if f_.endswith((".md", ".py", ".html", ".txt")) and "tests" not in os.path.relpath(r_, POC).split(os.sep) and re.search(r"What this job's tools may do|What this job may do in the browser", open(os.path.join(r_, f_), encoding="utf-8", errors="replace").read())]
+    check("14 no doc, kit part, step text or page quotes the old names of the permission page", not stale14, stale14)
+    nodef = shutil.which("node")
+    if nodef:
+        pr = subprocess.run([nodef, os.path.join(HERE, "page_check_f.js"), os.path.join(DASH, "index.html")], capture_output=True, text=True, timeout=60)
+        try: rows = json.loads(pr.stdout)
+        except Exception: rows = [["page_check_f.js did not run", False, (pr.stdout + pr.stderr)[-300:]]]
+        for n_, ok_, d_ in rows: check("14 page: " + n_, ok_, d_)
+    else: skip("14 page checks (page_check_f.js)", "skipped: needs Node.js (node is not installed)")
 
 finally:
     cleanup()

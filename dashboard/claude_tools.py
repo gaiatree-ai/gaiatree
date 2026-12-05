@@ -146,6 +146,7 @@ def save_plan(a):
     return "The list was saved (%d things): %s" % (r["saved"], "; ".join("%s [%s]%s" % (t["name"], t["touches"], " (built)" if t["built"] else "") for t in r["things"]))
 
 def mark_built(a):
+    if not str(a.get("id") or a.get("name") or "").strip(): raise Fail("mark_built needs the thing's name or id, as in the saved list.")
     r = need(*call("POST", "plan/built", {"id": a.get("id"), "name": a.get("name")}))
     return "%s is marked %s." % (r["name"], "built" if r["built"] else "not built")
 
@@ -216,50 +217,70 @@ def check_job(a):
         d = dict({k: (v[:15] if isinstance(v, list) else v) for k, v in d.items()}, **{"more": "These lists are cut to 15 each (%s); fix the problems shown and call check_job again." % ", ".join("%s: %d" % (k, len(d[k])) for k in ("problems", "warnings", "notes"))})
     return out(d)
 
-CARD = {"type": "object", "description": "A full card as saved in the tree (see the card format reference).", "additionalProperties": True}
+CARD = {"type": "object", "description": "A full card as saved in the tree (see the card format reference): it needs an id and a label.", "additionalProperties": True}
 TOOLS = [
     ("list_cards", "List the cards: id, name, kind and, for cards the local model answers, their measured tokens and the model's window. A very long list is cut: the reply says where to go on (start).", {"type": "object", "properties": {"start": {"type": "integer", "description": "How many cards to skip, to go on after a cut reply."}}}, list_cards),
-    ("get_card", "Read one card exactly as it is saved.", {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}, get_card),
+    ("get_card", "Read one card exactly as it is saved.", {"type": "object", "properties": {"id": {"type": "string", "description": "The id of the card to read."}}, "required": ["id"]}, get_card),
     ("save_card", "Add a card, or replace the card with the same id. The old tree is kept in history. The card needs an id and a label. The reply also gives the job check for the saved card: its own problems and whether the whole job is clean.", {"type": "object", "properties": {"card": CARD}, "required": ["card"]}, save_card),
-    ("delete_card", "Delete one card and the wires that lead to it.", {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}, delete_card),
+    ("delete_card", "Delete one card and the wires that lead to it.", {"type": "object", "properties": {"id": {"type": "string", "description": "The id of the card to delete."}}, "required": ["id"]}, delete_card),
     ("measure", "Count the tokens of one card (or all written cards) with the local model.", {"type": "object", "properties": {"card": {"type": "string", "description": "Card id; leave out to measure all."}}}, measure),
     ("test_card", "Run one written LLM card on the local model and return its answer, tokens, seconds and whether the answer was in the right form. To try several inputs, give inputs (up to 8, each with values and request): one call returns one line per input (answer, form ok, seconds), so test a card with one call.",
-     {"type": "object", "properties": {"card": {"type": "string"}, "values": {"type": "object", "description": "Slot name to text.", "additionalProperties": {"type": "string"}}, "request": {"type": "string", "description": "The request text, for a card fed by an input card."}, "inputs": {"type": "array", "maxItems": 8, "items": {"type": "object", "properties": {"values": {"type": "object", "additionalProperties": {"type": "string"}}, "request": {"type": "string"}}}, "description": "Up to 8 inputs for this card, run one after another; use instead of values and request."}}, "required": ["card"]}, test_card),
+     {"type": "object", "properties": {"card": {"type": "string", "description": "The id of the card to run."}, "values": {"type": "object", "description": "Slot name to text.", "additionalProperties": {"type": "string"}}, "request": {"type": "string", "description": "The request text, for a card fed by an input card."}, "inputs": {"type": "array", "maxItems": 8, "items": {"type": "object", "properties": {"values": {"type": "object", "additionalProperties": {"type": "string"}}, "request": {"type": "string"}}}, "description": "Up to 8 inputs for this card, run one after another; use instead of values and request."}}, "required": ["card"]}, test_card),
     ("get_job", "The job's facts: title, first card, the source folder (read-only) if it has one, the local model, its window and the token budget per card, the number of cards, the add-ons and the saved list.", {"type": "object", "properties": {}}, get_job),
-    ("set_job", "Set the job's title and/or its first card (the card the run starts at). Give at least one.", {"type": "object", "properties": {"title": {"type": "string"}, "start": {"type": "string", "description": "A card id."}}}, set_job),
+    ("set_job", "Set the job's title and/or its first card (the card the run starts at). Give at least one.", {"type": "object", "properties": {"title": {"type": "string", "description": "The job's new title."}, "start": {"type": "string", "description": "The id of the card the run starts at."}}}, set_job),
     ("save_plan", "Save the list of things this job does (replaces the earlier list). Each thing: name (the user's words), line (one plain line), touches (exactly one of: reads only, changes files here, acts outside, needs eyes), optional note.",
-     {"type": "object", "properties": {"things": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "line": {"type": "string"}, "touches": {"type": "string", "enum": ["reads only", "changes files here", "acts outside", "needs eyes"]}, "note": {"type": "string"}}, "required": ["name", "line", "touches"]}}}, "required": ["things"]}, save_plan),
-    ("mark_built", "Mark one thing in the saved list as built, by its name or id, once you have built, checked and tested it.", {"type": "object", "properties": {"name": {"type": "string"}, "id": {"type": "string"}}}, mark_built),
+     {"type": "object", "properties": {"things": {"type": "array", "description": "The whole list of things, replacing the earlier one: each {name, line, touches, note}.", "items": {"type": "object", "properties": {"name": {"type": "string"}, "line": {"type": "string"}, "touches": {"type": "string", "enum": ["reads only", "changes files here", "acts outside", "needs eyes"]}, "note": {"type": "string"}}, "required": ["name", "line", "touches"]}}}, "required": ["things"]}, save_plan),
+    ("mark_built", "Mark one thing in the saved list as built, by its name or id, once you have built, checked and tested it.", {"type": "object", "properties": {"name": {"type": "string", "description": "The thing's name, as in the saved list."}, "id": {"type": "string", "description": "The thing's id, as in the saved list (give this or the name)."}}}, mark_built),
     ("save_cards", "Add or replace many cards in ONE save (one history file). Same rules as save_card. A card with no x and y is placed on the canvas for you, left to right in wire order, one row per path. The list of paths (skills) is kept in step for you. The reply also gives the job check for the saved cards: their own problems and whether the whole job is clean, so you need not call check_job after every save.",
-     {"type": "object", "properties": {"cards": {"type": "array", "items": CARD}}, "required": ["cards"]}, save_cards),
-    ("save_addon", "Add or replace an add-on (long standing context cards can attach): id, name and text. Its token count is measured for you.", {"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "text": {"type": "string"}}, "required": ["id", "name", "text"]}, save_addon),
-    ("delete_addon", "Delete an add-on and take it off every card that attached it.", {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}, delete_addon),
+     {"type": "object", "properties": {"cards": {"type": "array", "description": "The cards to add or replace, each a full card.", "items": CARD}}, "required": ["cards"]}, save_cards),
+    ("save_addon", "Add or replace an add-on (long standing context cards can attach): id, name and text. Its token count is measured for you.", {"type": "object", "properties": {"id": {"type": "string", "description": "The add-on's id."}, "name": {"type": "string", "description": "The add-on's name."}, "text": {"type": "string", "description": "The add-on's text."}}, "required": ["id", "name", "text"]}, save_addon),
+    ("delete_addon", "Delete an add-on and take it off every card that attached it.", {"type": "object", "properties": {"id": {"type": "string", "description": "The id of the add-on to delete."}}, "required": ["id"]}, delete_addon),
     ("check_job", "Read the job without running anything and list what is wrong in plain words (an empty problems list is clean), plus warnings and notes such as tool steps that have not run yet. Saving cards already returns the check for them; call this once before mark_built.", {"type": "object", "properties": {}}, check_job),
-    ("read_log", "Read the newest rows of the log book (every model call with tokens and seconds).", {"type": "object", "properties": {"limit": {"type": "integer"}}}, read_log),
+    ("read_log", "Read the newest rows of the log book (every model call with tokens and seconds).", {"type": "object", "properties": {"limit": {"type": "integer", "description": "How many of the newest rows to read (1 to 200; 20 when left out)."}}}, read_log),
 ]
 TOOLS += [
     ("list_functions", "An index of the job's tools.py without opening it: every top-level function, class and constant with its line range (first and last line) and the first line of its docstring or comment, plus the names defined twice. Never read tools.py whole: call this, then read only the lines you need, and pick new names that are not in this list.", {"type": "object", "properties": {"start": {"type": "integer", "description": "How many entries to skip, to go on after a cut reply."}}}, list_functions),
     ("save_sample", "Save one made-up sample file for a tool step, in the job's samples folder for that card. kind xlsx: give sheets [{name, rows: [[cell, ...], ...]}] (a cell is text, a number, true/false or null) and a file name ending in .xlsx. "
      "kind docx: give paragraphs [text, ...] and a name ending in .docx. kind text (the default for other names): give text; the name ends in .txt, .csv, .json, .md and the like. file is a name inside the card's sample folder (a/b.csv is fine; .. and absolute paths are refused). "
      "Samples are made-up data only. Then record the sample on the card (samples field) with save_card.",
-     {"type": "object", "properties": {"card": {"type": "string", "description": "The tool step's card id."}, "file": {"type": "string"}, "kind": {"type": "string", "enum": ["xlsx", "docx", "text"]},
-      "text": {"type": "string"}, "sheets": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "rows": {"type": "array", "items": {"type": "array", "items": {}}}}, "required": ["rows"]}},
-      "paragraphs": {"type": "array", "items": {"type": "string"}},
+     {"type": "object", "properties": {"card": {"type": "string", "description": "The tool step's card id."}, "file": {"type": "string", "description": "The sample file's name inside the card's sample folder, such as a/b.csv."}, "kind": {"type": "string", "enum": ["xlsx", "docx", "text"], "description": "xlsx, docx or text; left out, it follows the file name."},
+      "text": {"type": "string", "description": "The file's text (kind text)."}, "sheets": {"type": "array", "description": "The workbook's sheets (kind xlsx): each {name, rows}.", "items": {"type": "object", "properties": {"name": {"type": "string"}, "rows": {"type": "array", "items": {"type": "array", "items": {}}}}, "required": ["rows"]}},
+      "paragraphs": {"type": "array", "description": "The document's paragraphs (kind docx).", "items": {"type": "string"}},
       "to_work": {"type": "string", "description": "Optional. Where this file starts in the work folder (a path under it, such as a/b.csv) when a sample lists it under work: the state an earlier step left behind. The reply gives the entry to add to the sample's work list."}}, "required": ["card", "file"]}, save_sample),
     ("read_failures", "The newest failing tests: the card, what it was given, what was expected, what the local model answered and why it failed. Disputed tests are marked. A very long list is cut: the reply says where to go on (start).", {"type": "object", "properties": {"start": {"type": "integer", "description": "How many failures to skip, to go on after a cut reply."}}}, read_failures),
     ("dispute_test", "Say a test is wrong (it expects something the job's description or the source does not say). The test still runs but does not count as a failure; the user decides. You cannot change or delete a test.",
-     {"type": "object", "properties": {"id": {"type": "string"}, "why": {"type": "string"}}, "required": ["id", "why"]}, dispute_test),
+     {"type": "object", "properties": {"id": {"type": "string", "description": "The id of the test to dispute, as read_failures gives it."}, "why": {"type": "string", "description": "One plain line: why the test is wrong."}}, "required": ["id", "why"]}, dispute_test),
 ]
 TOOLS_TESTS = [
     ("get_job", "What the job is: its title, the list of things it does (names and lines), the source folder (read-only) and the local model's window. It does not show how the cards are worded.", {"type": "object", "properties": {}}, get_job_for_tests),
     ("list_test_targets", "Without cards: a short index of every card to test (id, name, kind, whether it needs tests, how many current tests it has), no detail. With cards (a list of card ids): those cards in full; ask for exactly the ids you were given, and if the reply says some were left out, ask again for those. Each full card is an interface. A card a small local model answers: what it is for, what it is given, how it must answer. A tool step (kind 'runs a tool'): its plain line, what the tool does, its slots, the statuses it can return, what it hands on and its samples (name, note, files, and starts_with_saved_work_files: the files that are already in the work folder when the tool starts). Plus interface_hash and needs_tests.", {"type": "object", "properties": {"cards": {"type": "array", "items": {"type": "string"}, "description": "The card ids to show in full."}}}, list_test_targets),
-    ("read_sample", "Read one sample file of a tool step as plain text: a .xlsx as its cells (row by row), a .docx as its paragraphs, anything else as its text (cut to a cap). Use the file names from the tool step's samples. When the file starts in the work folder in a sample, the reply says so.", {"type": "object", "properties": {"card": {"type": "string", "description": "The tool step's id."}, "file": {"type": "string"}}, "required": ["card", "file"]}, read_sample),
+    ("read_sample", "Read one sample file of a tool step as plain text: a .xlsx as its cells (row by row), a .docx as its paragraphs, anything else as its text (cut to a cap). Use the file names from the tool step's samples. When the file starts in the work folder in a sample, the reply says so.", {"type": "object", "properties": {"card": {"type": "string", "description": "The tool step's id."}, "file": {"type": "string", "description": "A file name from the tool step's samples."}}, "required": ["card", "file"]}, read_sample),
     ("answer_dispute", "Only when your message asks you to: answer the builder's dispute of one of YOUR tests. action withdraw: you agree the test was wrong (it expected something the interface does not promise, or broke a rule of the test harness); the test is taken out and kept in the records as withdrawn with both reasons. You may add replacement: one corrected test for the same case, in the same form as a test in save_tests (the card is the same one); the card's other tests stay as they are. action keep: the interface does promise what the test expects; the test stays and the user decides. why: one plain line, shown beside the builder's reason.",
-     {"type": "object", "properties": {"id": {"type": "string", "description": "The test id given in your message."}, "action": {"type": "string", "enum": ["withdraw", "keep"]}, "why": {"type": "string"}, "replacement": {"type": "object", "additionalProperties": True, "description": "Optional, with withdraw: one corrected test."}}, "required": ["id", "action", "why"]}, answer_dispute),
+     {"type": "object", "properties": {"id": {"type": "string", "description": "The test id given in your message."}, "action": {"type": "string", "enum": ["withdraw", "keep"], "description": "withdraw (you agree the test was wrong) or keep (the interface does promise it)."}, "why": {"type": "string", "description": "One plain line, shown beside the builder's reason."}, "replacement": {"type": "object", "additionalProperties": True, "description": "Optional, with withdraw: one corrected test."}}, "required": ["id", "action", "why"]}, answer_dispute),
     ("save_tests", "Save tests. Each: card (target id), name, why, and for a card the model answers: request, values (slot name to text), expect; for a tool step: sample (a sample's name or null), slots (overrides, slot name to text), expect (see your instructions). Tests of every card that appears in the call are replaced; others are kept. unsure: [{card, reason}] for cases you could not decide; a note is saved even when its card has fewer tests than the minimum (or none), and tests may be an empty list in a call of notes alone. A bad call saves nothing and returns the list of what is wrong.",
-     {"type": "object", "properties": {"tests": {"type": "array", "items": {"type": "object", "additionalProperties": True}}, "unsure": {"type": "array", "items": {"type": "object", "additionalProperties": True}}}, "required": ["tests"]}, save_tests),
+     {"type": "object", "properties": {"tests": {"type": "array", "description": "The tests to save, each as described above (may be empty in a call of notes alone).", "items": {"type": "object", "additionalProperties": True}}, "unsure": {"type": "array", "description": "Notes for cases you could not decide: each {card, reason}.", "items": {"type": "object", "additionalProperties": True}}}, "required": ["tests"]}, save_tests),
 ]
 BY_NAME = {}
+
+def argument_lines(schema):
+    """the lines that name a tool's JSON arguments, for `gaiatree.py tools`: each key, required or optional, its kind and what it means, all from the tool's own schema (the one the builder's MCP server hands to Claude)"""
+    props = (schema or {}).get("properties") or {}; req = (schema or {}).get("required") or []
+    if not props: return ["    Arguments: none."]
+    out = ["    Arguments (JSON keys):"]
+    for k, p in props.items():
+        kind = ("one of " + ", ".join(p["enum"])) if p.get("enum") else p.get("type") or "any"
+        out.append("      %s (%s, %s)%s" % (k, "required" if k in req else "optional", kind, (": " + p["description"]) if p.get("description") else ""))
+    return out
+
+def run_tool(t, args):
+    """calls a tool (name, description, schema, function) after one check for every tool: each required argument is there. A missing one is named, with what it is, before anything runs."""
+    name, _desc, schema, fn = t
+    if not isinstance(args, dict): raise Fail("The arguments of %s must be one JSON object ({...}). Nothing was called." % name)
+    props = schema.get("properties") or {}; miss = [k for k in schema.get("required") or [] if args.get(k) is None]
+    if miss:
+        what = " ".join("%s: %s" % (k, (props.get(k) or {}).get("description") or "(no description)") for k in miss)
+        raise Fail("The tool %s needs %s, which %s missing. %s Its required arguments are: %s. Nothing was called." % (name, ", ".join("the argument " + k for k in miss), "is" if len(miss) == 1 else "are", what, ", ".join(schema.get("required") or [])))
+    return fn(args)
 
 def reply(i, result=None, error=None):
     m = {"jsonrpc": "2.0", "id": i}
@@ -291,7 +312,7 @@ def main():
         elif method == "tools/call":
             p = m.get("params") or {}; t = BY_NAME.get(p.get("name"))
             if not t: reply(i, {"content": [{"type": "text", "text": "No such tool."}], "isError": True}); continue
-            try: reply(i, {"content": [{"type": "text", "text": t[3](p.get("arguments") or {})}]})
+            try: reply(i, {"content": [{"type": "text", "text": run_tool(t, p.get("arguments") or {})}]})
             except Fail as ex: reply(i, {"content": [{"type": "text", "text": str(ex)}], "isError": True})
             except Exception as ex: reply(i, {"content": [{"type": "text", "text": "%s: %s" % (type(ex).__name__, ex)}], "isError": True})
         elif method == "ping": reply(i, {})

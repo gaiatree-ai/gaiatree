@@ -201,7 +201,7 @@ def cmd_stop(a):
 def cmd_new(a):
     source = (a.source or "").strip().strip('"')
     if source: source = os.path.abspath(os.path.expanduser(source))
-    st = need_server(a); body = {"source": source, "title": a.title or ""}
+    st = need_server(a); body = {"source": source, "title": a.title or "", "compiler": True}   # compiler: a Claude Code chat builds this job (the page says so on its Build tab)
     if a.request: body["request"] = a.request
     code, r = req(st, "POST", "/api/jobs", body)
     if code != 200: raise Fail((r or {}).get("error") or "The server said %s." % code)
@@ -218,7 +218,7 @@ def compiler_kit():
 def cmd_kit(a): sys.stdout.write(compiler_kit()); sys.stdout.flush(); return 0
 
 def cmd_tools(a):
-    for name, desc, _schema, _fn in CT.TOOLS: say("%s\n    %s" % (name, desc))
+    for name, desc, schema, _fn in CT.TOOLS: say("%s\n    %s" % (name, desc), *CT.argument_lines(schema))   # the argument names come from the same schemas the dashboard's own builder passes get
     say("", "Call one with: python gaiatree.py tool <job id> <tool name> '<JSON arguments>'  (or - and the JSON on standard input, or @<file>)")
     return 0
 
@@ -246,7 +246,7 @@ def cmd_tool(a):
     args = tool_args(a.args)
     st = need_server(a); job_folder(jobs_folder(a), a.job)
     CT.ARGS = types.SimpleNamespace(job=a.job, port=st["port"], role="build"); os.environ["GAIATREE_TOKEN"] = st["token"]   # what claude_tools.main sets up for the MCP server
-    try: say(t[3](args)); return 0
+    try: say(CT.run_tool(t, args)); return 0
     except CT.Fail as ex: say(str(ex)); return 1
     except urllib.error.URLError as ex: raise Fail("The %s server on port %d did not answer (%s). Start it again with serve." % (PRODUCT, st["port"], ex.reason))
 
@@ -270,7 +270,7 @@ def validation_report(st, jid):
     return v, out
 
 def cmd_validate(a):
-    st = need_server(a); job_folder(jobs_folder(a), a.job); jid = a.job
+    st = need_server(a); jd = job_folder(jobs_folder(a), a.job); jid = a.job
     code, r = req(st, "POST", "/api/job/%s/validate" % jid, {"fixes": False})
     if code == 200: say("Started the validation of %s: the separate test writer first, then the tests." % jid)
     else:
@@ -290,7 +290,11 @@ def cmd_validate(a):
     ok = v.get("state") in ("validated", "validated_gaps")
     fr = max(0, int(R.load_settings().get("fix_rounds", 3) or 0))
     if not ok and v.get("state") == "failing": say("Next: fix as kit part 4 says, then validate again. The settings allow %d fix round%s (fix_rounds)." % (fr, "" if fr == 1 else "s"))
-    if ok: say("For the user, to run the job (Claude never runs it): python \"%s\" run %s --request \"<what you want done>\"" % (os.path.join(HERE, "gaiatree.py"), jid))
+    T = SV.read_json(os.path.join(jd, "tree.json"), {}) or {}; name = "validated, with gaps" if v.get("state") == "validated_gaps" else (v.get("state") or "unknown").replace("_", " ")
+    if not T.get("blocks") or not T.get("start"): say("The job is %s and has no cards or no first card yet, so it cannot be run until it is built." % name)
+    else:   # the run command is printed in every end state: validation says how far the tests agree, it does not lock the job
+        say("The job is %s%s." % (name, ", and it can be run" if ok else ", not validated, but it can still be run (the checks above say what is not met yet)"),
+            "For the user, to run the job (Claude never runs it): python \"%s\" run %s --request \"<what you want done>\"%s" % (os.path.join(HERE, "gaiatree.py"), jid, (' --jobs "%s"' % jobs_folder(a)) if a.jobs else ""))
     return 0 if ok else 1
 
 def scrub(x):
@@ -371,10 +375,13 @@ What it needs
 - A local model server: %(runtime)s at %(host)s with the model %(model)s (window %(window)s), as in settings.json. A key, if your server needs one, goes in a new file settings.local.json next to settings.json ({"api_key": "..."}); none was copied here.
 
 How to run it
-- In this folder: run.cmd <run name> "<what you want done>"
+- Open a terminal in this folder. In PowerShell (the default Windows terminal), type:
+  .\\run.cmd <run name> "<what you want done>"
+  In Command Prompt (cmd), type the same without the .\\ :
+  run.cmd <run name> "<what you want done>"
   Use a new run name (letters and digits) for every run. The run's files go in runs\\<run name>\\ (events.jsonl is its log).
-- When a run stops at a stop card it prints WAITING with what it shows and an occurrence number. To answer it, repeat the same run name and request and add the answer word and that number:
-  run.cmd <run name> "<same request>" --answer <word> --gate-occurrence <n>
+- When a run stops at a stop card it prints WAITING with what it shows and an occurrence number. To answer it, repeat the same run name and request and add the answer word and that number (PowerShell; leave out the .\\ in Command Prompt):
+  .\\run.cmd <run name> "<same request>" --answer <word> --gate-occurrence <n>
 - It prints STOPPED: finished at the end, or STOPPED: stop and ask you when it needs you.
 
 Values the job asks you for
@@ -407,7 +414,7 @@ def values_text(T):
              " (optional)" if s.get("optional") is True else "", ("; the card has a saved answer, used when you give none: " + json.dumps(s["value"], ensure_ascii=False)) if isinstance(s.get("value"), str) and s["value"].strip() else "") for s, c in asked]
     ex = json.dumps({s["name"]: "<your answer>" for s, _c in asked}, ensure_ascii=False, indent=1)
     return "\n".join(lines + ["Give them in a values file, for example values.json holding:", ex,
-                              "and run: run.cmd <run name> \"<what you want done>\" --values values.json",
+                              "and run (PowerShell; leave out the .\\ in Command Prompt): .\\run.cmd <run name> \"<what you want done>\" --values values.json",
                               "A run started without a value it needs stops and prints WAITING and NEEDS with the names. Answer it with the same run name and request, plus --answer fill --gate-occurrence <n> --values values.json, where the file holds exactly the names it printed."])
 
 def cmd_export(a):
@@ -444,7 +451,8 @@ def cmd_export(a):
     say("Exported the job %s to %s: %d engine files, the job's files, settings.json (no key), run.cmd and README.txt." % (a.job, out, len([n for n in ENGINE if os.path.isfile(os.path.join(out, n))])),
         "Validation state when exported: %s." % (vj.get("state") or "not validated").replace("_", " "),
         "Values the job asks the user for: %s (README.txt says how to give them)." % (", ".join(s["name"] for s, _c in asked_values(T)) or "none"),
-        "For the user, to run it: cd \"%s\" then run.cmd <run name> \"<what you want done>\"" % out)
+        "For the user, to run it, in PowerShell (the default Windows terminal): & \"%s\" <run name> \"<what you want done>\"" % os.path.join(out, "run.cmd"),
+        "In Command Prompt (cmd) the line is: \"%s\" <run name> \"<what you want done>\"" % os.path.join(out, "run.cmd"))
     return 0
 
 def cmd_run(a):

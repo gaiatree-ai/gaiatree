@@ -120,6 +120,7 @@ JID = out.splitlines()[0].strip() if c == 0 else ""; JD = os.path.join(JA, JID)
 meta = json.load(open(os.path.join(JD, "job.json"), encoding="utf-8")) if JID and os.path.exists(os.path.join(JD, "job.json")) else {}
 check("3 new makes a job through the dashboard's own create route and prints its id first, then its folder and the read-only source", c == 0 and re.match(r"^job-[a-z0-9]+$", JID) and os.path.isfile(os.path.join(JD, "tree.json")) and JD in out and "read-only" in out, out)
 check("3 the job keeps the source folder and the user's own words", meta.get("source") == PROG and meta.get("request") == "add or list notes", meta)
+check("3 a job made by new is marked as built by a Claude Code chat (compiler: true), so its Build tab says so", meta.get("compiler") is True, meta)
 c, out = gt("new", "--jobs", JA, "--source", os.path.join(ROOT, "no_such_folder")); check("3 new with a folder that does not exist says so and makes nothing", c == 1 and "does not exist" in out and [n for n in os.listdir(JA) if os.path.isdir(os.path.join(JA, n))] == [JID], (out, os.listdir(JA)))
 
 # ======================================================== 4. tools and tool
@@ -428,6 +429,74 @@ for i11, rel11 in enumerate(("tree.json", "tools.py", "job.json", "samples/card/
     finally:
         if os.path.lexists(artifact11): os.remove(artifact11)
         os.replace(private11, artifact11)
+
+# ======================================================== 12. the rough spots of a first compiler test: the run command in every end state, argument names, the line that works in PowerShell
+c, out = gt("serve", "--jobs", JA, "--settings", SETT); PA12 = int(re.search(r"on port (\d+)", out).group(1)) if c == 0 else 0
+# -- the run command after validate, in every end state (the server's answers are stubbed: what is checked is what validate prints for each state)
+J12 = os.path.join(ROOT, "jobs_12"); os.makedirs(os.path.join(J12, "job-f1")); os.makedirs(os.path.join(J12, "job-f2"))
+json.dump({"title": "x", "start": "in", "rev": 1, "blocks": [{"id": "in", "label": "Request", "kind": "input", "value": "hi", "next": []}]}, open(os.path.join(J12, "job-f1", "tree.json"), "w"))
+json.dump({"title": "x", "start": "", "rev": 0, "blocks": []}, open(os.path.join(J12, "job-f2", "tree.json"), "w"))
+V12 = {}
+def req12(st, method, path, body=None, client="claude-tools", timeout=330):
+    if method == "POST" and path.endswith("/validate"): return 200, {"started": True}
+    if path.endswith("/validation"): return 200, dict(V12)
+    return 200, {}
+real12 = (G.req, G.need_server); G.req = req12; G.need_server = lambda a: {"port": 1, "token": "t"}
+try:
+    for state12, want_code, said in (("validated", 0, "is validated, and it can be run"), ("validated_gaps", 0, "is validated, with gaps, and it can be run"), ("failing", 1, "is failing, not validated, but it can still be run"),
+                                      ("stopped", 1, "is stopped, not validated, but it can still be run"), ("stale", 1, "is stale, not validated, but it can still be run")):
+        V12.clear(); V12.update(state=state12, reason="made up", counts={"tests": 4, "passed": 3, "failed": 1, "disputed": 0, "stale": 0})
+        c12, o12 = gtin("validate", "job-f1", "--jobs", J12, "--minutes", "1")
+        check("12 validate in the state %s prints one plain line saying so and that the job can be run, then the run command for the user (exit code %d as before)" % (state12, want_code),
+              c12 == want_code and ("The job %s" % said) in o12 and "For the user, to run the job (Claude never runs it): python" in o12 and o12.index(said) < o12.index("For the user, to run the job") and 'run job-f1 --request "<what you want done>" --jobs "%s"' % J12 in o12, o12)
+    V12.clear(); V12.update(state="failing", reason="made up")
+    c12, o12 = gtin("validate", "job-f2", "--jobs", J12, "--minutes", "1")
+    check("12 a job with no cards cannot be run: validate says so in plain words and prints no run command", c12 == 1 and "has no cards or no first card yet, so it cannot be run" in o12 and "For the user, to run the job" not in o12, o12)
+finally: G.req, G.need_server = real12
+# -- the builder tools' argument names, from the one place the dashboard's own Claude passes read
+c, out = gt("tools")
+def arg_ok(s_, k_): return ("      %s (%s, " % (k_, "required" if k_ in (s_.get("required") or []) else "optional")) in out
+check("12 tools names every JSON argument of every builder tool, whether it is required, and its one-line meaning", c == 0 and all(arg_ok(s_, k_) and (not p_.get("description") or p_["description"] in out) for _n, _d, s_, _f in CT.TOOLS for k_, p_ in s_["properties"].items()), out[:300])
+check("12 every argument has a one-line meaning (none is left bare), in both the builder's tools and the test writer's", all(p_.get("description") for tools_ in (CT.TOOLS, CT.TOOLS_TESTS) for _n, _d, s_, _f in tools_ for k_, p_ in s_["properties"].items()), [(n_, k_) for tools_ in (CT.TOOLS, CT.TOOLS_TESTS) for n_, _d, s_, _f in tools_ for k_, p_ in s_["properties"].items() if not p_.get("description")])
+mcp12 = subprocess.run([sys.executable, "-I", "-B", os.path.join(DASH, "claude_tools.py"), "--job", "job-x", "--port", "1"], input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n" + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "dispute_test", "arguments": {"id": "t1"}}}) + "\n", capture_output=True, text=True, encoding="utf-8", timeout=60)
+rows12 = [json.loads(l) for l in mcp12.stdout.splitlines() if l.strip()]
+check("12 the argument names the command prints are the very schemas the MCP server hands the dashboard's own Claude passes (one list, so they cannot drift)", rows12 and {t["name"]: t["inputSchema"] for t in rows12[0]["result"]["tools"]} == {n_: s_ for n_, _d, s_, _f in CT.TOOLS}, mcp12.stderr[-300:])
+check("12 through the MCP server too, a call without a required argument names it before anything runs (dispute_test without why)", len(rows12) > 1 and rows12[1]["result"]["isError"] is True and "the argument why" in rows12[1]["result"]["content"][0]["text"] and "Nothing was called" in rows12[1]["result"]["content"][0]["text"], rows12[1:] )
+CALLED12 = []
+for tools_ in (CT.TOOLS, CT.TOOLS_TESTS):
+    for t_ in tools_:
+        req_ = t_[2].get("required") or []
+        if not req_: continue
+        try: CT.run_tool((t_[0], t_[1], t_[2], lambda a: CALLED12.append(1)), {})
+        except CT.Fail as ex_: msg_ = str(ex_)
+        else: msg_ = ""
+        check("12 %s called with no arguments names each required argument (%s) and what it is, and the tool itself is not run" % (t_[0], ", ".join(req_)), all(("the argument " + k_) in msg_ and t_[2]["properties"][k_]["description"] in msg_ for k_ in req_) and "Nothing was called" in msg_, msg_)
+check("12 ...for every tool, with one check before it runs (no tool function was called)", not CALLED12, CALLED12)
+c, out = gt("tool", JID, "test_card", "{}", "--jobs", JA)
+check("12 a missing card says the card id is missing, never 'Save the card first'", c == 1 and "the argument card" in out and "The id of the card to run" in out and "Save the card first" not in out, out)
+c, out = gt("tool", JID, "save_sample", '{"file": "a.txt", "text": "made up"}', "--jobs", JA)
+check("12 save_sample without card: the card id is named as missing, not a message about saving the card", c == 1 and "the argument card" in out and "card id" in out and "Save the card first" not in out, out)
+c, out = gt("tool", JID, "dispute_test", '{"id": "t1"}', "--jobs", JA)
+check("12 dispute_test without why says why is missing and what it is", c == 1 and "the argument why" in out and "why the test is wrong" in out, out)
+c, out = gt("tool", JID, "get_card", '{"id": "nope"}', "--jobs", JA); check("12 a call with its arguments is unchanged (the tool's own answer comes back)", c == 1 and "No card with id nope." in out, out)
+c, out = gt("tool", JID, "list_cards", "--jobs", JA); check("12 a tool with no required argument still runs with no arguments", c == 0 and '"cards"' in out, out)
+ck12 = open(os.path.join(KIT, "cli", "01_role.md"), encoding="utf-8").read()
+check("12 the compiler's role part says to run gaiatree.py tools for the argument names", "`gaiatree.py tools` lists them with each one's JSON argument names" in ck12, "")
+# -- the run line for PowerShell, in export, its README and the docs
+c, out = gt("stop", "--jobs", JA)
+OUT12 = os.path.join(ROOT, "export_12")
+c, out = gt("export", JID, OUT12, "--jobs", JA, "--settings", SETT); rl12 = os.path.join(OUT12, "run.cmd")
+check("12 export prints the PowerShell line with the full path (& \"<folder>\\run.cmd\" <run name> \"<request>\") and says which line is for Command Prompt", c == 0 and ('(the default Windows terminal): & "%s" <run name> "<what you want done>"' % rl12) in out and ('In Command Prompt (cmd) the line is: "%s" <run name>' % rl12) in out, out)
+rt12 = open(os.path.join(OUT12, "README.txt"), encoding="utf-8").read(); dc12 = open(os.path.join(POC, "docs", "COMPILER.md"), encoding="utf-8").read()
+check("12 the exported README gives .\\run.cmd for PowerShell and run.cmd for Command Prompt, for a run and for answering a stop", all(x in rt12 for x in ('In PowerShell (the default Windows terminal), type:\n  .\\run.cmd <run name> "<what you want done>"', 'In Command Prompt (cmd), type the same without the .\\ :\n  run.cmd <run name>', '.\\run.cmd <run name> "<same request>" --answer <word> --gate-occurrence <n>')) and "\n  run.cmd <run name> \"<same request>\"" not in rt12, rt12[:900])
+check("12 docs/COMPILER.md gives both lines too", '`.\\run.cmd <run name> "<request>"`' in dc12 and "in Command Prompt `run.cmd <run name>" in dc12, "")
+if os.name == "nt":
+    line12 = re.search(r"\(the default Windows terminal\): (& \".*?\") <run name> \"<what you want done>\"", out).group(1) + ' r12 "add a note about lunch"'
+    ps12 = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", line12], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, cwd=ROOT, env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+    check("12 the printed PowerShell line works as typed in PowerShell: the export runs and finishes", ps12.returncode == 0 and "STOPPED: finished" in ps12.stdout, (ps12.stdout + ps12.stderr)[-400:])
+    ps12b = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", '.\\run.cmd r13 "add a note about lunch"'], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, cwd=OUT12, env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+    check("12 and the README's .\\run.cmd line works typed in PowerShell inside the export folder", ps12b.returncode == 0 and "STOPPED: finished" in ps12b.stdout, (ps12b.stdout + ps12b.stderr)[-400:])
+else: skip("12 the printed run lines typed in PowerShell", "Windows only")
 
 fake.shutdown()
 print("\n%d checks, %d passed, %d failed, %d skipped" % (len(PASSED) + len(FAILS), len(PASSED), len(FAILS), len(SKIPPED)))

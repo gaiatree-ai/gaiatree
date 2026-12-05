@@ -87,6 +87,8 @@ pre { margin: 0; font-family: var(--mono); font-size: 12px; background: var(--ch
 .gbtns { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding-top: 2px; }
 .gbtns .quiet { margin-left: auto; border: 0; background: transparent; color: var(--mute); font-size: 12.5px; padding: 4px 6px; border-radius: 6px; }
 .gbtns .quiet:hover { background: var(--hover); color: var(--ink); }
+.cnote { padding: 0 22px; font-size: 12.5px; }
+.cnote .hint { max-width: none; padding: 4px 0; }
 .note { padding: 0 22px 4px; min-height: 18px; font-size: 12.5px; color: var(--warn); }
 .composer { padding: 6px 18px 16px; }
 .cbox { display: flex; gap: 8px; align-items: flex-end; border: 1px solid var(--line2); border-radius: 14px; background: var(--raise); padding: 8px 8px 8px 12px; }
@@ -332,6 +334,7 @@ td a { color: var(--ink); text-decoration: underline; cursor: pointer; font-fami
   <div class="srcline" id="srcline" hidden></div>
   <div id="msgs"></div>
   <div id="screen" class="scr" hidden></div>
+  <div class="cnote" id="cnote" hidden></div>
   <div class="note" id="note"></div>
   <div class="composer" id="composer">
     <div class="cbox">
@@ -404,7 +407,9 @@ function jbind() {
 }
 function fmtTime(t) { return t ? t.replace("T", " ").slice(0, 19) : ""; }
 function niceTime(t) {
-  try { return new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); } catch (e) { return t || ""; }
+  if (!t) return "";   // no time on record: no date at all (a missing time must never read as Dec 31 or 1970)
+  var d = new Date(t); if (isNaN(d.getTime()) || d.getFullYear() < 2000) return "";
+  try { return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); } catch (e) { return ""; }
 }
 function blockBy(id) { return arr(S.tree && S.tree.blocks).filter(function (b) { return b && b.id === id; })[0] || null; }
 function pkgBy(id) { return arr(S.tree && S.tree.packages).filter(function (p) { return p && p.id === id; })[0] || null; }
@@ -468,7 +473,10 @@ function openJob(id, runId, keepScreen) {
       if (runId) return openRun(runId, false);
       var r = S.runs.filter(function (x) { return x.kind !== "single"; })[0];
       if (r && (r.status === "running" || r.status === "waiting")) return openRun(r.id, false);
-    }).then(renderAll).then(function () { return loadClaude(); }).catch(function (e) { note(e.message); renderAll(); });
+    }).then(renderAll).then(function () { return loadClaude(); }).then(function () {
+      // a job with a saved list but no cards has nothing to run: it opens on the tab that shows the list
+      if (S.mode === "run" && S.screen === "chat" && !S.runId && S.tree && !arr(S.tree.blocks).length && S.cl.data && S.cl.data.plan && arr(S.cl.data.plan.things).length) enterBuild();
+    }).catch(function (e) { note(e.message); renderAll(); });
   };
   return flushSave().then(go, function (e) { note("Your last edit could not be saved (" + e.message + "), so the job was not switched. Click the red 'Not saved' text to retry."); });
 }
@@ -708,8 +716,8 @@ function workingNode(label) {
 var GRANTLINE = "";
 function grantsText(line) {
   var m = /^GRANTS:\s*write only in (.*?) \| programs: (.*?) \| network: (yes|no)(?: \| browser: (.*?))?(?: \(|$)/.exec(line);
-  if (!m) return "What the tools may do: " + line.slice(7).slice(0, 200);
-  var items = m[1].split(", "), extra = items.slice(2), progs = m[2] === "none" ? "" : m[2];
+  if (!m) return "What this job may do: " + line.slice(7).slice(0, 200);
+  var items = m[1].split(", "), extra = items.slice(1), progs = m[2] === "none" ? "" : m[2];
   return "Tools may write only in this job's work folder" + (extra.length ? " and in " + extra.join(", ") : "") + ". " + (progs ? "May start: " + progs + "." : "No programs.") + " " + (m[3] === "yes" ? "Network allowed." : "No network.") + (m[4] ? " Browser: " + m[4] + "." : "");
 }
 function runBlocks() { return arr((S.runTree || S.tree || {}).blocks); }   // the run's own pinned copy of the cards when it has one
@@ -775,12 +783,26 @@ function buildThread(v) {
   else emit([h("div", { class: "stopnote" }, proseNode(v.status === "stopped" ? "Stopped." : "This run stopped without a result (it was cut off). Your next request starts a new run."))]);
   return nodes;
 }
+function listCount() { var d = S.cl && S.cl.data; return d && d.plan ? arr(d.plan.things).length : 0; }
+// "Run on your model" for a job with no cards: says where the saved list is, and links to that tab
+function nothingToRunNode() {
+  var n = listCount();
+  if (!n) return h("div", { class: "hint", text: "There is nothing to run yet: this job has no cards. Switch to Build with Claude and ask Claude to build it." });
+  return h("div", { class: "hint" }, "There is nothing to run yet: this job has no cards, only its saved list of " + n + (n === 1 ? " thing" : " things") + ". The list is on the ",
+    h("a", { class: "lnk", style: "cursor:pointer;text-decoration:underline;color:var(--ink)", role: "button", tabindex: "0", text: "Build with Claude", onclick: enterBuild }), " tab, where Claude builds it.");
+}
+// a job a Claude Code chat builds through gaiatree.py (the compiler): the Build tab says so, above the message box
+function compilerNode(d) {
+  if (!d || d.compiler !== true) return null;
+  return h("div", { class: "hint", id: "cnoteText" }, h("b", { text: "A Claude Code chat is building this job. " }),
+    "A Claude Code chat on this computer is building this job through GaiaTree's command line. Its progress shows here: the list and the cards update as it saves them. Typing in the box below starts a separate Claude pass on this job, not a message to that chat.");
+}
 function renderChat(force) {
   var box = $("msgs");
   if (S.screen !== "chat") return;
   var v = S.run;
   if (S.pending && (S.pending.run !== S.runId || (v && v.events.length > S.pending.n))) S.pending = null;
-  var sig = [S.mode, S.job, S.runId, S.replay ? 1 : 0, S.selStep, JSON.stringify(S.open), S.pending ? S.pending.label : "", S.tree ? 1 : 0, S.mode === "build" ? JSON.stringify(S.cl.info) + S.cl.raw + JSON.stringify(S.cl.open) + (S.cl.pending || "") : "", v ? [v.status, v.alive, v.events.length].join(",") : "-"].join("|");
+  var sig = [S.mode, S.job, S.runId, S.replay ? 1 : 0, S.selStep, JSON.stringify(S.open), S.pending ? S.pending.label : "", S.tree ? 1 : 0, listCount(), S.mode === "build" ? JSON.stringify(S.cl.info) + S.cl.raw + JSON.stringify(S.cl.open) + (S.cl.pending || "") : "", v ? [v.status, v.alive, v.events.length].join(",") : "-"].join("|");
   if (!force && sig === S.chatSig) return;
   S.chatSig = sig;
   var st = box.scrollTop, atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 40;
@@ -788,7 +810,7 @@ function renderChat(force) {
   if (S.mode === "build") { buildClaudeChat(box); box.scrollTop = atBottom ? box.scrollHeight : st; return; }
   if (!S.job) { box.appendChild(h("div", { class: "hint", text: "No job yet. Add one from the left." })); return; }
   if (!S.runId || !v) {
-    if (!S.runId) box.appendChild(h("div", { class: "hint", text: S.tree && !arr(S.tree.blocks).length ? "There is nothing to run yet: this job has no cards. Switch to Build with Claude and ask Claude to build it." : "Type a request below to run this job on your model." }));
+    if (!S.runId) box.appendChild(S.tree && !arr(S.tree.blocks).length ? nothingToRunNode() : h("div", { class: "hint", text: "Type a request below to run this job on your model." }));
     return;
   }
   if (S.replay) box.appendChild(h("div", { class: "hint", text: "Earlier run (" + v.status + "), read only. Type below to start a new run." }));
@@ -796,6 +818,7 @@ function renderChat(force) {
   box.scrollTop = atBottom ? box.scrollHeight : st;
 }
 function renderComposer() {
+  var cn = $("cnote"); if (cn) { clear(cn); var cnn = S.mode === "build" && S.screen === "chat" && S.job ? compilerNode(S.cl.data) : null; if (cnn) { cn.appendChild(cnn); cn.hidden = false; } else cn.hidden = true; }
   var run = S.mode === "run" && S.screen === "chat" && !!S.job, a = active(), w = waiting();
   $("composer").hidden = S.screen !== "chat";
   var ta = $("msg");
@@ -1003,6 +1026,19 @@ function sendClaudeText(text) {
 function stopClaude() { japi(("claude/stop"), {}).then(loadClaude).catch(function (e) { note(e.message); }); }
 function newConversation() { japi(("claude/new"), {}).then(loadClaude).catch(function (e) { note(e.message); }); }
 setInterval(function () { if (S.job && S.cl.working && !S.cl.loading) loadClaude(); }, 1000);
+// a job a Claude Code chat builds: its list and cards are read again every few seconds, so the page shows its progress
+function compilerTick() {
+  var d = S.cl.data; if (!S.job || !d || d.compiler !== true || S.cl.working || S.cl.loading || S.dirty || S.saving || document.hidden) return;
+  var job = S.job, gen = S.gen, ask = jbind();
+  loadClaude().then(function () {
+    if (job !== S.job || gen !== S.gen || S.dirty || S.saving) return null;
+    return ask("tree");
+  }).then(function (t) {
+    if (!t || job !== S.job || gen !== S.gen || S.dirty || S.saving || !S.tree || t.rev <= S.tree.rev) return;
+    S.tree = t; return refreshCards().then(function () { renderPane(); renderChat(true); });
+  }).catch(function () {});
+}
+setInterval(compilerTick, 3000);
 function autoGrow() { var t = $("msg"); t.style.height = "auto"; t.style.height = Math.min(140, t.scrollHeight) + "px"; }
 function selectStep(i) {
   var e = S.run && S.run.events[i];
@@ -1017,7 +1053,7 @@ function renderCenter() {
   var chat = S.screen === "chat";
   $("msgs").hidden = !chat; $("screen").hidden = chat; $("modes").hidden = !chat;
   var j = S.jobs.filter(function (x) { return x.id === S.job; })[0];
-  $("ctitle").textContent = chat ? (j ? j.title : "") : S.screen === "grants" ? "What this job's tools may do" : S.screen === "scan" ? "Add a job from a Claude Code folder" : S.screen === "loop" ? ((loopById(S.loopId) || {}).name || "Loop") : S.screen === "loopform" ? (S.lf && S.lf.id ? "Edit loop" : "New loop") : "Describe a new job";
+  $("ctitle").textContent = chat ? (j ? j.title : "") : S.screen === "grants" ? "What this job may do" : S.screen === "scan" ? "Add a job from a Claude Code folder" : S.screen === "loop" ? ((loopById(S.loopId) || {}).name || "Loop") : S.screen === "loopform" ? (S.lf && S.lf.id ? "Edit loop" : "New loop") : "Describe a new job";
   var sl = $("srcline"); clear(sl);
   if (chat && S.mode === "build" && j && j.source) { sl.hidden = false; sl.appendChild(document.createTextNode("Source: ")); sl.appendChild(h("b", { text: j.source })); sl.appendChild(document.createTextNode(" (read-only)")); } else sl.hidden = true;
   $("modeRun").className = S.mode === "run" ? "on" : ""; $("modeBuild").className = S.mode === "build" ? "on" : "";
@@ -1036,7 +1072,7 @@ function nameBox(val, set) {
 }
 function renderGrants() {
   var box = clear($("screen")), j = S.jobs.filter(function (x) { return x.id === S.job; })[0], title = j ? j.title : S.job;
-  box.appendChild(h("h2", { text: "What this job's tools may do" }));
+  box.appendChild(h("h2", { text: "What this job may do" }));
   box.appendChild(h("div", { class: "mute", text: "A job's tools can write only inside the job's own work folder, start no other programs and use no network, unless you grant it here. Claude cannot change this; only you can, on this page." }));
   if (!S.grants) { box.appendChild(h("div", { class: "mute", text: "Loading..." })); japi("info").then(function (r) { S.grants = r.allow || { write: [], programs: [], network: false, browser: { sites: [] } }; if (S.screen === "grants") renderGrants(); }).catch(function (e) { if (!e.stale) note(e.message); }); return; }
   var g = S.grants;
@@ -1046,7 +1082,7 @@ function renderGrants() {
   box.appendChild(h("label", { class: "fld" }, h("span", { class: "lbl", text: "Folders they may write in (besides the work folder)" }), wr));
   box.appendChild(h("label", { class: "fld" }, h("span", { class: "lbl", text: "Programs they may start" }), pr));
   box.appendChild(h("label", { class: "pitem" }, nw, h("span", { text: "They may use the network (without this, a tool cannot reach any address, the local model server included; the engine's own model calls are not affected)" })));
-  box.appendChild(h("h3", { text: "What this job may do in the browser" }));
+  box.appendChild(h("h3", { text: "In the browser" }));
   box.appendChild(h("div", { class: "mute", text: "The web step reads pages in a browser window of its own, where you sign in yourself. The step itself does not click, type or submit, and it hands on only pages that end on a site listed here. It is not a network filter: redirects can load other sites before the step refuses their content, and page scripts can send requests or change something in an account you are signed in to. Only you can change this; Claude cannot." }));
   var bw = h("textarea", { rows: "3", "aria-label": "Sites this job may open in the browser", placeholder: "One site name per line, such as example.org (it covers its subdomains). Empty: none." }); bw.value = arr((g.browser || {}).sites).join(NL);
   box.appendChild(h("label", { class: "fld" }, h("span", { class: "lbl", text: "Sites this job may open in the browser" }), bw));
@@ -1061,7 +1097,7 @@ function renderGrants() {
   } }));
   box.appendChild(out2);
   var out = h("div", { class: "lerr" });
-  box.appendChild(h("button", { class: "btn go", style: "align-self:flex-start", text: "Save what the tools may do", onclick: function () {
+  box.appendChild(h("button", { class: "btn go", style: "align-self:flex-start", text: "Save what this job may do", onclick: function () {
     var lines = function (t) { return t.value.split(NL).map(function (x) { return x.trim(); }).filter(function (x) { return x; }); };
     var next = { write: lines(wr), programs: lines(pr), network: nw.checked, browser: { sites: lines(bw), read_only: true, click_type: false, submit: false, sign_in: false } };
     if (!window.confirm('Change what the tools of the job "' + title + '" may do?' + NL + NL + "Write in: " + (next.write.join(", ") || "nothing extra") + NL + "Start: " + (next.programs.join(", ") || "no programs") + NL + "Network: " + (next.network ? "allowed" : "not allowed") + NL + "Browser (read only), sites: " + (next.browser.sites.join(", ") || "none"))) return;
@@ -1145,13 +1181,13 @@ function renderSide() {
   S.jobs.forEach(function (j) {
     box.appendChild(h("button", { class: "sitem" + (j.id === S.job && S.screen === "chat" && !S.runId ? " on" : ""), title: j.title, onclick: function () { if (j.id === S.job) { S.screen = "chat"; S.runId = null; S.run = null; S.replay = false; S.selStep = null; renderCenter(); } else { S.mode = "run"; openJob(j.id); } } }, j.title));
     if (j.id === S.job) {
-      box.appendChild(h("button", { class: "sitem run" + (S.screen === "grants" ? " on" : ""), onclick: function () { S.screen = "grants"; S.grants = null; renderCenter(); } }, "What this job's tools may do"));
+      box.appendChild(h("button", { class: "sitem run" + (S.screen === "grants" ? " on" : ""), onclick: function () { S.screen = "grants"; S.grants = null; renderCenter(); } }, "What this job may do"));
       var runs = S.runs.filter(function (r) { return r.kind !== "single"; });
       runs.forEach(function (r, i) {
         var live = i === 0 && (r.status === "running" || r.status === "waiting");
         box.appendChild(h("button", { class: "sitem run" + (r.id === S.runId && S.screen === "chat" ? " on" : ""), title: (r.request || "") + " (" + r.status + ")",
           onclick: function () { S.screen = "chat"; S.mode = "run"; openRun(r.id, !live).then(renderAll); } },
-          h("span", { text: r.request || "(no request)" }), h("small", { text: niceTime(r.started) + "  " + r.status })));
+          h("span", { text: r.request || "(no request)" }), h("small", { text: [niceTime(r.started), r.status].filter(Boolean).join("  ") })));
       });
     }
   });
