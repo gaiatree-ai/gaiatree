@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 GaiaMP Holdings LLC
 # Shared helpers for the test scripts: where the program is, a free port, a throwaway dashboard, a check for the local model.
 # Standard library only. Nothing here writes into the repository; temp folders are removed by the caller (or at exit).
 import atexit, json, os, shutil, socket, subprocess, sys, tempfile, time, urllib.request
@@ -44,7 +46,9 @@ def repo_settings():
     except Exception: return {"model": "qwen3.5:9b-q4_K_M", "host": "http://127.0.0.1:11434"}
 
 def model_status(settings=None):
-    """(True, '') when the model server at the host in settings answers and holds the model; else (False, why)."""
+    """(True, '') when the model server at the host in settings answers and holds the model; else (False, why). With the environment variable GT_NO_MODEL set (to anything but 0, no or false) it always says no."""
+    if os.environ.get("GT_NO_MODEL", "").strip().lower() not in ("", "0", "no", "false"):   # offline run: no check calls a real model, whatever server is running
+        return False, "skipped: GT_NO_MODEL is set, so no check calls a real model"
     s = settings or repo_settings(); host = (s.get("host") or "http://127.0.0.1:11434").rstrip("/"); model = s.get("model") or ""
     for path in ("/api/tags", "/v1/models"):
         try:
@@ -56,7 +60,10 @@ def model_status(settings=None):
     return False, "skipped: needs a local model server (nothing answers at %s)" % host
 
 def write_settings(path, **kw):
-    s = dict(repo_settings()); s.update({"auto_validate": False, "claude_max_usd": 1.5}); s.update(kw)
+    s = dict(repo_settings()); s.update({"auto_validate": False, "claude_max_usd": 1.5})
+    if os.environ.get("GT_NO_MODEL", "").strip().lower() not in ("", "0", "no", "false"):
+        s["host"] = "http://127.0.0.1:0"   # unreachable port: readiness probes cannot contact the configured model server
+    s.update(kw)
     json.dump(s, open(path, "w", encoding="utf-8")); return path
 
 def copy_fixtures(dest_jobs, names=("real", "loop1", "tools1")):
@@ -76,11 +83,20 @@ def start_dashboard(jobs, port, settings):
     stop_dashboard(p); raise RuntimeError("the dashboard did not answer on port %d" % port)
 
 def stop_dashboard(p):
+    """ends the dashboard process and its children, and checks that it is gone: a failed taskkill is not ignored, the known process is ended directly"""
     if p is None or p.poll() is not None: return
-    if os.name == "nt": subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+    if os.name == "nt":
+        try: subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True, timeout=30)
+        except Exception: pass
     else: p.kill()
     try: p.wait(timeout=10)
     except Exception: pass
+    if p.poll() is None:   # still running: end the process we started directly
+        try: p.kill()
+        except Exception: pass
+        try: p.wait(timeout=10)
+        except Exception: pass
+    if p.poll() is None: print("warning: the test dashboard (process %s) could not be ended; end it by hand" % p.pid, flush=True)
 
 def server_from_env_or_new(jobs_name_hint="jobs"):
     """run_all.py starts one dashboard and hands it over in the environment (GT_TEST_PORT, GT_TEST_JOBS); run alone, a script starts its own.

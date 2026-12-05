@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 GaiaMP Holdings LLC
 # GaiaTree sample files: made-up input files for a tool step's tests. Stdlib only, knows no job.
 #   save_sample: builds a real .xlsx (sheets of rows of cells) or .docx (paragraphs) with zipfile + XML, or saves text. Used by the builder's save_sample tool.
 #   read_text:   reads a sample file back as plain text (.xlsx -> cells, .docx -> paragraphs, anything else -> its text), capped. Used by the test writer's read_sample tool.

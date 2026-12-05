@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 GaiaMP Holdings LLC
 // Checks the page's real save, switch and request functions (taken from index.html) in an isolated context. usage: node page_check.js <index.html>
 const fs = require("fs"), vm = require("vm");
 const html = fs.readFileSync(process.argv[2], "utf8");

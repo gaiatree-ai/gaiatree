@@ -1,4 +1,6 @@
 <!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright 2026 GaiaMP Holdings LLC -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -474,7 +476,7 @@ function refreshCards(first) {
   if (!S.job) return Promise.resolve();
   return japi(("cards")).then(function (r) {
     S.rep = r; S.repById = {}; r.cards.forEach(function (c) { S.repById[c.id] = c; });
-    S.tools = r.tools; S.window = r.window; S.lastVals = r.last_values || {};
+    S.tools = r.tools; S.window = r.window; S.loadedWindow = r.loaded_window || 0; S.lastVals = r.last_values || {};
     if (!first) { renderCards(); softDrawer(); }
   }).catch(function (e) { note(e.message); });
 }
@@ -1529,11 +1531,12 @@ function tokenTable(r) {
   r.parts.forEach(function (p) { add(p.label, p.tokens, p.tag); });
   r.room.forEach(function (p) { add(p.label + " (room for changing text)", p.tokens, "room"); });
   add("Room for the answer", r.answer, "reserved");
-  add("Total" + (S.window ? " of " + S.window : ""), r.total, "", "total");
+  add("Total" + (S.window ? " of " + S.window : "") + loadedNote(), r.total, "", "total");
   if (r.last) add("Last real run: in", r.last.in, "real"), add("Last real run: out", r.last.out, "real");
   else add("Last real run", "none yet", "");
   return t;
 }
+function loadedNote() { return S.loadedWindow && S.loadedWindow !== S.window ? " (the model is loaded with " + S.loadedWindow + "; a run holds each card to the smaller)" : ""; }
 function meterFor(pct, text) {
   return h("div", { class: "meter" }, h("i", null, h("u", { class: pct > 80 ? "hot" : "", style: "width:" + Math.min(100, pct || 0) + "%" })), h("span", { text: text }));
 }
@@ -1564,11 +1567,11 @@ function thisPane(b) {
   if (!r.written) { box.appendChild(h("div", { class: "mute", text: "Not written yet, so there is nothing to count." })); return box; }
   box.appendChild(tokenTable(r));
   var realPct = r.real_percent;
-  box.appendChild(meterFor(r.percent, "est " + r.total + " tokens, " + r.percent + "% of the " + S.window + " window" + (realPct != null ? "; last real run " + realPct + "%" : "")));
+  box.appendChild(meterFor(r.percent, "est " + r.total + " tokens, " + r.percent + "% of the " + S.window + " window" + loadedNote() + (realPct != null ? "; last real run " + realPct + "%" : "")));
   if (S.window && r.total > S.window) box.appendChild(h("div", { class: "note", style: "padding:0", text: "Over the window for one step." }));
   var acts = h("div", { class: "chips" });
   var mb = h("button", { class: "btn", text: S.measuring ? "Measuring..." : "Measure", onclick: function () { measure({ card: b.id }); } }); mb.disabled = S.measuring; acts.appendChild(mb);
-  acts.appendChild(h("span", { class: "mute", style: "font-size:12px", text: "Counts each fixed part with your model." }));
+  acts.appendChild(h("span", { class: "mute", style: "font-size:12px", text: "Counts each fixed part for the model in settings: with the model server's whole-chat counter where it has one, else with 1-token calls. \"measured\" means counted for this model." }));
   box.appendChild(acts);
   box.appendChild(testBox(b, r));
   return box;
@@ -1603,7 +1606,7 @@ function testBox(b, r) {
     else if (o.event) {
       var l = o.event.llm;
       out.appendChild(h("div", { class: "lbl", text: "Answer" })); out.appendChild(h("pre", { text: o.event.fields ? filledText(o.event.fields) : o.event.result }));
-      out.appendChild(h("div", { class: "facts" }, h("span", { text: fmt(l.in) + " in, " + fmt(l.out) + " out, " + fmt(l.seconds) + " s" }), h("span", { text: l.form_ok ? "form ok" : "wrong form" })));
+      out.appendChild(h("div", { class: "facts" }, h("span", { text: fmt(l.in) + " in, " + fmt(l.out) + " out, " + fmt(l.seconds) + " s" }), h("span", { text: l.form_ok ? "form ok" : l.form_ok === false ? "wrong form" : "form not checked" })));
     }
   }
   tb.appendChild(out);
@@ -1616,7 +1619,7 @@ function llmPane(b) {
   if (step && step.card !== b.id) step = null;
   if (step && step.llm) {
     var l = step.llm;
-    box.appendChild(h("div", { class: "facts" }, h("span", { text: "Text really sent in this step" }), h("span", { text: fmt(l.in) + " in, " + fmt(l.out) + " out, " + fmt(l.seconds) + " s" }), h("span", { text: l.form_ok ? "form ok" : "wrong form" })));
+    box.appendChild(h("div", { class: "facts" }, h("span", { text: "Text really sent in this step" }), h("span", { text: fmt(l.in) + " in, " + fmt(l.out) + " out, " + fmt(l.seconds) + " s" }), h("span", { text: l.form_ok ? "form ok" : l.form_ok === false ? "wrong form" : "form not checked" })));
     if (step.fields) { box.appendChild(h("div", { class: "lbl", text: "Fields filled" })); box.appendChild(h("pre", { text: filledText(step.fields) })); }
     box.appendChild(h("pre", { class: "llmbox", text: (l.sent_system || "") + (l.sent_user ? NL + NL + l.sent_user : "") }));
     return box;
@@ -1631,7 +1634,7 @@ function llmPane(b) {
 }
 function updateEditSummary() {
   var e = $("editSum"), b = blockBy(S.sel); if (!e || !b) return;
-  var r = repOf(b.id); e.textContent = r && r.written && r.model_call ? "est " + r.total + " tokens" + (r.parts.some(function (p) { return p.tag === "estimate"; }) ? " (some parts not measured)" : " (fixed text measured, changing text by its cap)") : "";
+  var r = repOf(b.id); e.textContent = r && r.written && r.model_call ? "est " + r.total + " tokens" + (r.parts.some(function (p) { return p.tag === "estimate"; }) ? " (some parts not measured for this model)" : " (fixed text measured for this model, changing text by its cap)") : "";
 }
 function editPane(b) {
   var box = h("div", { style: "display:flex;flex-direction:column;gap:13px" }), kind = kindOf(b);
@@ -1939,7 +1942,7 @@ function renderLog() {
   shown.forEach(function (r) {
     var cl = r.kind === "claude";
     tb.appendChild(h("tr", null, h("td", { text: fmtTime(r.t) }), h("td", null, h("a", { text: r.run, onclick: function () { S.screen = "chat"; if (cl) enterBuild(); else { S.mode = "run"; openRun(r.run, true).then(renderAll); } } })),
-      h("td", { text: r.card, title: cl ? (r.model || "") + " | " + (r.message || "") : "" }), h("td", { class: "n", text: fmt(r.estimate) }), h("td", { class: "n", text: fmt(r.in) }), h("td", { class: "n", text: fmt(r.out) }), h("td", { class: "n", text: fmt(r.seconds) }),
+      h("td", { text: r.card + (!cl && r.note ? "  (" + r.note + ")" : ""), title: cl ? (r.model || "") + " | " + (r.message || "") : "" }), h("td", { class: "n", text: fmt(r.estimate) }), h("td", { class: "n", text: fmt(r.in) }), h("td", { class: "n", text: fmt(r.out) }), h("td", { class: "n", text: fmt(r.seconds) }),
       h("td", { class: "n", text: r.percent == null ? "" : r.percent + "% of " + r.window }), h("td", { class: "n", text: cl ? fmt(r.cache_read) : "" }), h("td", { class: "n", text: cl ? "$" + Number(r.cost || 0).toFixed(4) : "" })));
   });
   var tbl = h("table", null, h("thead", null, h("tr", null, h("th", { text: "Time" }), h("th", { text: "Run" }), h("th", { text: "Card" }), h("th", { class: "n", text: "Estimate" }), h("th", { class: "n", text: "Real in" }), h("th", { class: "n", text: "Out" }), h("th", { class: "n", text: "Seconds" }), h("th", { class: "n", text: "Percent of window" }), h("th", { class: "n", text: "Cache read" }), h("th", { class: "n", text: "Cost" }))), tb);

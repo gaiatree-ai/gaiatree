@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 GaiaMP Holdings LLC
 # GaiaTree test kit: what the test writer may see of a card, how tests are saved, judged and viewed. Stdlib only, knows no job.
 # A job's tests live in <job>\tests\: tests.json (tests + unsure notes), disputes.json, results\<time>.json.
 import hashlib, json, os, re, shutil, subprocess, sys, tempfile, threading, time
@@ -75,7 +77,7 @@ def fields_interface(b):
 def ihash(i):
     if isinstance(i, dict) and isinstance((i.get("given") or {}).get("slots"), list):   # the "fixed" mark is read from the slot's data and does not change the hash tests were saved under
         i = dict(i, given=dict(i["given"], slots=[{k: v for k, v in s.items() if k != "fixed"} if isinstance(s, dict) else s for s in i["given"]["slots"]]))
-    return hashlib.sha1(json.dumps(i, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha1(json.dumps(i, sort_keys=True, ensure_ascii=False).encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
 
 def test_key(t):
     """what makes a test the same as another: its inputs (request and values, or sample and slot overrides) and what it expects"""
@@ -291,11 +293,11 @@ def sample_problems(T, jd, tool_names):
 
 def tools_hash(jd):
     try:
-        with open(os.path.join(jd, "tools.py"), "rb") as f: return hashlib.sha1(f.read()).hexdigest()
+        with open(os.path.join(jd, "tools.py"), "rb") as f: return hashlib.sha1(f.read(), usedforsecurity=False).hexdigest()
     except OSError: return ""
 
 def samples_hash(jd, cid):
-    h = hashlib.sha1()
+    h = hashlib.sha1(usedforsecurity=False)
     try:
         for f in SK.list_files(jd, cid):
             h.update(f.encode("utf-8") + b"\0")
@@ -314,7 +316,7 @@ def tool_impl_text(card, jd):
 def tool_test_text(t): return _jd({k: t.get(k) for k in ("card", "sample", "slots", "expect")})
 
 def tool_fingerprint(card, t, jd, impl=None):
-    return hashlib.sha1("|".join((tool_test_text(t), impl if impl is not None else tool_impl_text(card, jd))).encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha1("|".join((tool_test_text(t), impl if impl is not None else tool_impl_text(card, jd))).encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
 
 # ---- the sandbox
 def _missing_path(S, original=""):
@@ -369,7 +371,7 @@ def work_snapshot(S):
     out = {}
     for rel, p in _work_files(S).items():
         try:
-            with open(p, "rb") as f: out[rel] = hashlib.sha1(f.read(32 * 1024 * 1024)).hexdigest()
+            with open(p, "rb") as f: out[rel] = hashlib.sha1(f.read(32 * 1024 * 1024), usedforsecurity=False).hexdigest()
         except OSError: out[rel] = None
     return out
 
@@ -608,7 +610,7 @@ def fingerprint(T, card, t, cfg=None, impl=None, model=None):
     """impl and model: the texts impl_text and model_text give, when the caller has them already"""
     impl = impl if impl is not None else impl_text(T, card)
     model = model if model is not None else model_text(cfg if cfg is not None else R.load_settings())
-    return hashlib.sha1("|".join((test_text(t), impl, model)).encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha1("|".join((test_text(t), impl, model)).encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
 
 # ---------- saved files
 def load(td):
@@ -622,7 +624,7 @@ def disputes(td): return read_json(os.path.join(td, "disputes.json"), {}) or {}
 
 # ---------- notes the test writer could not decide (unsure). A note is {card, reason} and, once the user leaves it untested, settled + settled_at. asked says the builder was already asked about it.
 def note_key(u): return json.dumps([str(u.get("card") or ""), re.sub(r"\s+", " ", str(u.get("reason") or "")).strip().lower()], ensure_ascii=False)
-def note_id(u): return hashlib.sha1(note_key(u).encode("utf-8")).hexdigest()[:10]
+def note_id(u): return hashlib.sha1(note_key(u).encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
 def open_notes(unsure): return [u for u in unsure or [] if isinstance(u, dict) and not u.get("settled")]
 def settled_notes(unsure): return [u for u in unsure or [] if isinstance(u, dict) and u.get("settled")]
 NOTE_FLAGS = ("settled", "settled_at", "asked")

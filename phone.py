@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 GaiaMP Holdings LLC
 # Small helper for driving an Android phone over adb. Knows no app and no job.
 # Reads the screen as a list of text and buttons (the phone's own description of what is showing),
 # and can tap a listed item, swipe up or down, and type text. Nothing here decides anything.

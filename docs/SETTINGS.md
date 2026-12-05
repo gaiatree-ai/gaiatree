@@ -11,7 +11,7 @@ Back to the [README](../README.md).
 | `runtime` | `ollama`, or `openai` for any server that speaks the OpenAI chat API, such as Lemonade |
 | `host` | The server's address, for example `http://127.0.0.1:13305` (Lemonade) or `http://127.0.0.1:11434` (Ollama) |
 | `model` | The model's name on that server |
-| `window` | Context window in tokens (default 4096). Cards are sized to aim for it and the dashboard shows each card's size. A size is an estimate (about four characters a token): a card whose text counts above the window is stopped before it is sent, and a run stops when the model server counts more than the window, but a full request is not guaranteed to fit |
+| `window` | Context window in tokens (default 4096). Cards are sized to aim for it and the dashboard shows each card's size. Before a card is sent it is counted: exactly when the server can render and tokenize the whole chat; otherwise with an estimate based on tokenized messages and learned template overhead, or about four characters a token. A card that counts above the window is stopped before it is sent. Where the server says what window the model is loaded with and that is smaller, the smaller one is used. A request the server refuses as too long stops the run with the server's numbers; Ollama is asked to refuse rather than cut (truncate false), which works where the server honors it. A run also stops when the model server counts more than the window. With an estimate, a full request is not guaranteed to fit |
 | `options` | Ollama only, optional: for example `{"num_gpu": 0}` to run on processor and memory only |
 | `request` | OpenAI-style servers only, optional: extra request fields |
 | `claude_model` | The Claude model used for building (default `sonnet`) |

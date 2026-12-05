@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 GaiaMP Holdings LLC
 // Checks of the page's fill-in stop and the Tests tab refresh (taken from index.html, run on a plain stand-in for the page).
 // usage: node page_check_i.js <index.html>   prints a JSON list of [name, ok, detail]
 const fs = require("fs"), vm = require("vm");

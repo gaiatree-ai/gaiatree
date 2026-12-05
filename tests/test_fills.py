@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 GaiaMP Holdings LLC
 # Tests for a write card that fills several fields ("LLM fills": a write card with `fields`) and for `lines` on a write card.
 # Plain Python, no framework: python tests/test_fills.py. Needs no dashboard and no real model: a small fake model server (an Ollama-style one and an
 # OpenAI-style one, the way Lemonade speaks) answers and records what it was sent. The page checks run through Node (page_check_l.js) when Node is installed.
@@ -20,6 +22,7 @@ REQS = []; ANSWERS = []; REFUSE = {"on": False}
 class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         b = json.loads(self.rfile.read(int(self.headers["Content-Length"]))); b["_path"] = self.path
+        if self.path not in ("/api/chat", "/v1/chat/completions"): self.send_error(404); return   # a server with no token counter: the engine asks once and estimates
         REQS.append(b)
         if REFUSE["on"] and ("format" in b or "response_format" in b):
             d = json.dumps({"error": "schema refused"}).encode(); self.send_response(400); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d); return
@@ -146,7 +149,7 @@ d = mkjob("fills_openai_refuse", tree_fills(), USE); del REQS[:]; ANSWERS[:] = [
 rc, out = run(d, "r1", "--request", "x", sett=S_OPENAI); REFUSE["on"] = False
 check("2 a refused response format is asked again without it", rc == 0 and len(REQS) == 2 and "response_format" not in REQS[1] and state(d, "r1")["given"]["f1"]["Rush"] == "no", out)
 r_ = LLM.chat(json.load(open(S_OLLAMA)), [{"role": "user", "content": "x"}], 5)
-check("2 llm.chat without a schema returns exactly what it did (no forced key)", "forced" not in r_ and set(r_) == {"text", "in", "out", "seconds"}, r_)
+check("2 llm.chat without a schema returns exactly what it did (no forced key)", "forced" not in r_ and set(r_) == {"text", "in", "out", "seconds", "stop"}, r_)
 
 # =====================================================================  3  the form check, field by field
 def ff(fields, obj, raw=None):

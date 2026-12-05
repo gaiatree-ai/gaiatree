@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 GaiaMP Holdings LLC
 # Tests for the ready-made steps (steps.py): the three steps on their own, in a run (runner.py), in the tree check, in the test kit, on the dashboard and in the kit text.
 # usage: python tests/test_steps.py
 # Run alone, it starts its own dashboard on a free port with a temp jobs folder; run_all.py hands it one instead. No Claude pass, no model call, no phone.
@@ -373,10 +375,10 @@ check("6a it ran with the guard on although the job has no grants (the GRANTS li
 # 6b. no tools.py at all, and a bad setting stops before anything runs
 dB = mkjob("b", tree({"id": "in", "label": "in", "kind": "input", "value": "", "next": [W("chk")]}, card("chk", "@check_text", [W("@end", "anything else")], [frm("Text", "in", "you")], {"max_words": "ten"})))
 rc, out = run(dB, "r1", "--request", "x"); sBB = state(dB, "r1")
-check("6b a bad setting stops the run in plain words, runs nothing and writes no ledger record", rc == 0 and sBB["at"] == "@ask" and any("cannot run" in l and "max_words must be a whole number" in l for l in sBB["log"]) and not ledger(dB, "r1"), (sBB["log"], out[-300:]))
+check("6b a bad setting stops the run in plain words (the job check, before the card), runs nothing and writes no ledger record", rc == 1 and sBB["at"] == "@ask" and "max_words must be a whole number" in str(sBB.get("why")) and "nothing was run for this card" in str(sBB.get("why")) and not ledger(dB, "r1"), (sBB.get("why"), out[-300:]))
 dB2 = mkjob("b2", tree({"id": "in", "label": "in", "kind": "input", "value": "", "next": [W("chk")]}, card("chk", "@no_such_step", [W("@end", "anything else")], [frm("Text", "in", "you")])))
 rc, out = run(dB2, "r1", "--request", "x"); sB2 = state(dB2, "r1")
-check("6b an unknown @ name stops the run and names it", sB2["at"] == "@ask" and any("@no_such_step" in l for l in sB2["log"]), sB2["log"])
+check("6b an unknown @ name stops the run and names it", sB2["at"] == "@ask" and "@no_such_step" in str(sB2.get("why")), sB2.get("why"))
 dB3 = mkjob("b3", tree({"id": "in", "label": "in", "kind": "input", "value": "", "next": [W("chk")]}, card("chk", "@check_text", [W("@end", "anything else")], [frm("Text", "in", "you")], {"max_words": 3})), tools="def check_text(slots):\n    return 'ok', {'text': 'hand-written'}\n")
 rc, out = run(dB3, "r1", "--request", "a b c d e"); sB3 = state(dB3, "r1")
 check("6b a function named like the step in tools.py is never used for an @ card", any("status not_ok" in l or "anything else" in l for l in sB3["log"]) and "hand-written" not in json.dumps(sB3["given"]), sB3["log"][-2:])
@@ -422,7 +424,7 @@ check("6c an empty list ends the loop at once with the empty status", rc == 0 an
 
 # 6d. @save_text in a run, once, the guard
 TS = tree({"id": "in", "label": "in", "kind": "input", "value": "", "next": [W("sv")]},
-          card("sv", "@save_text", [W("@end", "saved"), W("@end", "exists"), W("@end", "bad_name"), W("@end", "empty")], [frm("Text", "in", "you"), fixed("Work folder", "work"), fixed("Topic", "Plan: one/two")], {"file": "notes/{Topic}-{date}.txt", "mode": "new"}, once="job"))
+          card("sv", "@save_text", [W("@end", "saved"), W("@end", "exists"), W("@end", "bad_name"), W("@end", "empty"), W("@ask", "anything else")], [frm("Text", "in", "you"), fixed("Work folder", "work"), fixed("Topic", "Plan: one/two")], {"file": "notes/{Topic}-{date}.txt", "mode": "new"}, once="job"))
 dS = mkjob("s", TS)
 today = __import__("datetime").date.today().isoformat(); fp = os.path.join(dS, "work", "notes", "Plan onetwo-%s.txt" % today)
 rc, out = run(dS, "r1", "--request", "the note"); sS = state(dS, "r1")
@@ -440,10 +442,10 @@ wk2 = os.path.join(dS2, "work")
 check("6d a name that is empty after cleaning is bad_name and nothing is written", any("status bad_name" in l for l in state(dS2, "r1")["log"]) and ((not os.path.exists(wk2)) or os.listdir(wk2) == []), os.listdir(dS2))
 dS3 = mkjob("s3", dict(TS, blocks=[TS["blocks"][0], dict(TS["blocks"][1], set={"file": "../escape-{date}.txt"})]))
 rc, out = run(dS3, "r1", "--request", "x")
-check("6d a name that climbs out stops the run before the step, in plain words, and nothing is written outside the work folder", any("cannot run" in l and "must not climb out of the work folder" in l for l in state(dS3, "r1")["log"]) and not [f for f in os.listdir(dS3) if f.startswith("escape")] and not ledger(dS3, "r1"), os.listdir(dS3))
+check("6d a name that climbs out stops the run before the step, in plain words, and nothing is written outside the work folder", "must not climb out of the work folder" in str(state(dS3, "r1").get("why")) and not [f for f in os.listdir(dS3) if f.startswith("escape")] and not ledger(dS3, "r1"), os.listdir(dS3))
 
 # 6e. a tree with no ready-made step runs and hashes as before
-TP = tree({"id": "in", "label": "in", "kind": "input", "value": "", "next": [W("t1")]}, card("t1", "show2", [W("@end", "ok")], [frm("text", "in", "you")], once="run"))
+TP = tree({"id": "in", "label": "in", "kind": "input", "value": "", "next": [W("t1")]}, card("t1", "show2", [W("@end", "ok"), W("@ask", "anything else")], [frm("text", "in", "you")], once="run"))
 dP = mkjob("p", TP, "def show2(slots):\n    return 'ok', {'text': slots['text']}\n")
 rc, out = run(dP, "r1", "--request", "hello"); sP = state(dP, "r1"); lg = ledger(dP, "r1")
 import hashlib
@@ -566,7 +568,7 @@ for fn in ("touch", "rm"):
             d, note = guard_job("g_%s_%d_%d" % (fn, k, j), fn, victim, wf, grant)
             real = "each_done.jsonl" if victim.lower() == "each_done.jsonl" else victim
             kept = os.path.exists(os.path.join(d, real)) and open(os.path.join(d, real), encoding="utf-8").read() == _pre
-            check("6e the tool's %s of %s is blocked and the file is untouched (%s)" % ("clearing" if fn == "touch" else "deleting", victim, why), "tried to write outside the work folder (a file or folder the program keeps for itself)" in note and kept, (note[-200:], kept))
+            check("6e the tool's %s of %s is blocked and the file is untouched (%s)" % ("clearing" if fn == "touch" else "deleting", victim, why), ("tried to write outside the work folder (a file or folder the program keeps for itself)" in note or (wf and "which the program keeps for itself" in note and "nothing was run for this card" in note)) and kept, (note[-200:], kept))
 TOUCH_KEEP = TOUCH
 TOUCH = TOUCH + "def att(slots):\n    import sqlite3\n    c = sqlite3.connect(':memory:')\n    c.execute(\"attach database '%s' as o\" % os.path.join(HERE, slots['Name']).replace(\"'\", \"''\"))\n    c.execute('create table o.t(a)'); c.commit(); c.close()\n    return 'ok', {}\n"
 for k, victim in enumerate(("each_done.jsonl", "each_done.jsonl.lock", "ledger.jsonl.lock", "Each_Done.JSONL")):
@@ -601,6 +603,107 @@ for nm in ("console.txt", "COM0", "COM10", "LPT0", "aux_notes.txt", "nulled", "c
 
 # ======================================================== 10. nothing left behind
 check("10 no __pycache__ was made in the program folder", not pycache(), pycache())
+# ======================================================== 11. small items from the first audits: the source lines of the numbered-answer check, and regressions for the hand-out of several items
+LMS = {"lines_match_source": True}
+r = ct("1) a\n2) b", LMS, "1) first\n2 ] second")
+check("11 lines_match_source: a source line that is not a numbered line fails the check and the reason names that source line (it is not skipped)", r[0] == "not_ok" and r[1]["reason"].startswith('source line 2 ("2 ] second")') and "no answer line can be matched" in r[1]["reason"], r)
+r = ct("1) a\n2) b", LMS, "Items:\n1) first\n2) second")
+check("11 lines_match_source: a heading line in the source is named too, by its place among the source's lines without the blank ones", r[0] == "not_ok" and r[1]["reason"].startswith('source line 1 ("Items:")'), r)
+r = ct("1) a", LMS, "1) first\n\n   \n" + "x" * 90)
+check("11 lines_match_source: a long source line is cut in the reason and blank source lines do not count", r[0] == "not_ok" and r[1]["reason"].startswith('source line 2 ("' + "x" * 37 + '...")'), r)
+check("11 lines_match_source: a source of correctly numbered lines (and blank lines between them) still passes as before", ct("1) a\n2) b", LMS, "1) first\n\n2) second\n")[0] == "ok" and ct("7) a\n9) b", LMS, " 7) first\n 9) second")[0] == "ok")
+check("11 lines_match_source: the table's line for the setting says that a source line without a number fails the check", "does not start with a number and a bracket makes the check fail" in [s for s in ST.STEPS["check_text"]["settings"] if s["name"] == "lines_match_source"][0]["line"])
+src20 = "\n".join("%d) item %d" % (i, i) for i in range(1, 21)); src100 = "\n".join("%d) item %d" % (i, i) for i in range(1, 101))
+check("11 lines_match_source: more than twelve answers (20, and the most a hand-out can hold, 100) pass one line each, and one line short is named", ct("\n".join("%d) ok" % i for i in range(1, 21)), LMS, src20)[0] == "ok" and ct("\n".join("%d) ok" % i for i in range(1, 101)), LMS, src100)[0] == "ok" and ct("\n".join("%d) ok" % i for i in range(1, 100)), LMS, src100) == ("not_ok", {"reason": "it has 99 lines and the list has 100 items: answer one line for each item"}))
+import assemble as _AS11
+check("11 a write card may have 100 answer lines and no more (the most a hand-out of 100 items needs)", _AS11.lines_of({"type": "write", "lines": 100}) == 100 and _AS11.lines_of({"type": "write", "lines": 101}) == 1 and _AS11.lines_of({"type": "write", "lines": 20}) == 20)
+# the hand-out of several items
+def walk11(items, st, state=None, n=60):
+    state = {} if state is None else state; out = []
+    for _ in range(n):
+        r = ea(items, st, state); out.append(r)
+        if r[0] != "item": break
+    return out
+L12 = "\n".join(["1) " + "a" * 96, "2) " + "b" * 97, "3) c"])
+got = walk11("\n".join(["a" * 96, "b" * 97, "c"]), {"hand_out": "all", "max_chars": 200})
+check("11 hand_out all: a hand-out of exactly 200 characters at max_chars 200 holds the two items, and the third waits and goes out next, with left counting it", [g[0] for g in got] == ["item", "item", "done"] and len(got[0][1]["item"]) == 200 and got[0][1]["left"] == 1 and got[1][1]["item"] == "3) c" and got[1][1]["number"] == 3 and got[2] == ("done", {"count": 3, "left": 0}), got)
+many = [("w%d" % i) for i in range(1, 101)]
+got = walk11("\n".join(many), {"hand_out": "all", "max_items": 100, "max_chars": 200000})
+check("11 hand_out all: max_chars 200000 holds a list of 100 items in one hand-out of 100 numbered lines, then done with the count 100", got[0][0] == "item" and got[0][1]["item"].splitlines() == ["%d) %s" % (i + 1, m) for i, m in enumerate(many)] and got[0][1]["left"] == 0 and got[1] == ("done", {"count": 100, "left": 0}), [g[0] for g in got])
+twenty = ["t%d" % i for i in range(1, 21)]
+got = walk11("\n".join(twenty), {"hand_out": "all"})
+check("11 hand_out all: twenty short items with only hand_out all go out together as twenty lines, and the answer of twenty lines passes the numbered-answer check", got[0][0] == "item" and len(got[0][1]["item"].splitlines()) == 20 and ct("\n".join("%d) ok" % i for i in range(1, 21)), LMS, got[0][1]["item"])[0] == "ok", got[0])
+big = "z" * 500
+got = walk11("\n".join(["s1", big, "s2", "s3"]), {"hand_out": "all", "max_chars": 200})
+check("11 hand_out all: an oversized item in the middle goes out alone and whole, the items before and after it go out in their own hand-outs, in order, none lost and none twice", [g[1].get("item") for g in got[:3]] == ["1) s1", "2) " + big, "3) s2\n4) s3"] and got[3] == ("done", {"count": 4, "left": 0}), got)
+got = walk11("\n".join("n%02d %s" % (i, "y" * 40) for i in range(1, 11)), {"hand_out": "all", "max_chars": 200})
+sizes = [len(g[1]["item"].splitlines()) for g in got if g[0] == "item"]; lefts = [g[1]["left"] for g in got if g[0] == "item"]
+check("11 hand_out all: a partly filled batch counts what remains after its last item, hand-out after hand-out, down to 0, and the items add up to the whole list", sum(sizes) == 10 and 1 < sizes[0] < 10 and lefts[0] == 10 - sizes[0] and lefts[-1] == 0 and all(lefts[k] == 10 - sum(sizes[:k + 1]) for k in range(len(sizes))) and all(len(g[1]["item"]) <= 200 for g in got if g[0] == "item"), (sizes, lefts))
+state = {}; r1 = ea("a\nb\nc", {"hand_out": "all", "max_chars": 200}, state); r2 = ea("a\nb\nc\nd", {"hand_out": "all", "max_chars": 200}, state)
+r3 = ea("", {"hand_out": "all", "max_chars": 200}, state); r4 = ea("a\nb\nc", {"hand_out": "all", "max_chars": 200}, state)
+check("11 hand_out all: a list that changed between rounds starts over; an empty list between rounds gives empty and forgets everything, and the first list then starts over from its first item", r1[1]["item"] == "1) a\n2) b\n3) c" and r2[1]["item"] == "1) a\n2) b\n3) c\n4) d" and r3 == ("empty", {}) and r4[1]["item"] == "1) a\n2) b\n3) c" and r4[1]["number"] == 1, [r1, r2, r3, r4])
+state = {}; r1 = ea("a\nb", {"skip_done": "run"}, state); r2 = ea("", {"skip_done": "run"}, state); r3 = ea("a\nb", {"skip_done": "run"}, state)
+check("11 an empty list between rounds is empty with one item at a time too, and the same list afterwards is walked from its first item (the item handed out before was never finished)", r1[1]["item"] == "a" and r2 == ("empty", {}) and r3[1]["item"] == "a", [r1, r2, r3])
+# the default (one item at a time) over a whole list, not only its first hand-out
+lst = "1) alpha\n\n2) beta\ngamma\n  delta  \n5) epsilon"; state = {}; got = walk11(lst, {}, state)
+check("11 hand_out one (the default) over a whole list: every item once, in order, with its number and what is left, and done with the count", [g[1].get("item") for g in got[:5]] == ["alpha", "beta", "gamma", "delta", "epsilon"] and [g[1]["number"] for g in got[:5]] == [1, 2, 3, 4, 5] and [g[1]["left"] for g in got[:5]] == [4, 3, 2, 1, 0] and got[5] == ("done", {"count": 5, "left": 0}) and "batch" not in state, got)
+state = {}; got = walk11("a\nb\nc\nd", {"max_items": 2}, state)
+check("11 hand_out one over a whole list with max_items 2: two items, then done with the count 2 and what is left", [g[0] for g in got] == ["item", "item", "done"] and got[2] == ("done", {"count": 2, "left": 2}), got)
+# saved state from before the hand-out setting existed, or damaged: no crash, and the walk goes on
+oldstate = {"sig": ST._sha("a\nb\nc"), "pos": 0, "n": 1, "pending": True, "done_run": []}
+r = ea("a\nb\nc", {"skip_done": "run"}, oldstate)
+check("11 a saved state with no hand-out list (written before hand_out existed) counts its one item as finished and the walk goes on with the next", r == ("item", {"item": "b", "number": 2, "left": 1}) and ST._sha("a") in oldstate["done_run"], (r, oldstate))
+badstate = {"sig": ST._sha("a\nb\nc"), "pos": 0, "n": 1, "pending": True, "batch": "junk", "done_run": []}
+r = ea("a\nb\nc", {"hand_out": "all"}, badstate)
+check("11 a damaged hand-out list in the saved state is replaced by the one item at the saved place, and nothing crashes", r[0] == "item" and r[1]["item"] == "2) b\n3) c", r)
+
+# a guard against job-specific words: the words the kit must not hold are also kept out of the engine, the dashboard source, the kit's other files and the two scripts (not the tests, which hold the made-up fixtures)
+WORDS11 = re.compile(r"order sheet|plant|shipping label|\bdating\b|\bcar upkeep\b", re.I)
+scan11 = [os.path.join(POC, n) for n in sorted(os.listdir(POC)) if n.endswith(".py")] + [os.path.join(POC, "install.ps1"), os.path.join(POC, "start.ps1")]
+for base11, _d11, fs11 in os.walk(os.path.join(POC, "dashboard")): scan11 += [os.path.join(base11, f) for f in sorted(fs11) if f.endswith((".py", ".html", ".js", ".css", ".json", ".md"))]
+for base11, _d11, fs11 in os.walk(os.path.join(POC, "kit")): scan11 += [os.path.join(base11, f) for f in sorted(fs11) if f.endswith((".md", ".json", ".txt"))]
+hits11 = []
+for f11 in scan11:
+    if os.sep + "__pycache__" in f11: continue
+    for n11, l11 in enumerate(open(f11, encoding="utf-8", errors="replace"), 1):
+        m11 = WORDS11.search(l11)
+        if m11: hits11.append("%s:%d %s" % (os.path.relpath(f11, POC), n11, m11.group(0)))
+check("11 no job-specific example word (order sheet, plant, shipping label, dating, car upkeep) is in the engine, the dashboard, the kit, install.ps1 or start.ps1", len(scan11) >= 20 and not hits11, hits11[:5])
+check("11 the scan reads the files it should (the engine, the dashboard server and page, the kit's four files and the scripts)", all(os.path.join(POC, x) in scan11 for x in ("runner.py", "steps.py", "install.ps1", "start.ps1", os.path.join("dashboard", "server.py"), os.path.join("dashboard", "index.html"), os.path.join("kit", "01_role.md"), os.path.join("kit", "04_fixing.md"))), len(scan11))
+check("11 the scan does find a word when one is there", WORDS11.search("Dating profile") is not None and WORDS11.search("a power plant") is not None and WORDS11.search("an update of the data") is None)
+# example addresses: every address in the tests is on a reserved example domain (example.org, example.com, example.net, or a .test, .example, .invalid, .localhost name)
+RESERVED11 = re.compile(r"(^|\.)(example\.(org|com|net)|[a-z0-9-]+\.(test|example|invalid|localhost)|test|example|invalid|localhost)$", re.I)
+odd11 = []
+for f11 in sorted(os.listdir(_gt.TESTS)):
+    if not f11.endswith(".py"): continue
+    for n11, l11 in enumerate(open(os.path.join(_gt.TESTS, f11), encoding="utf-8", errors="replace"), 1):
+        for m11 in re.finditer(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)", l11):
+            if not RESERVED11.search(m11.group(1)): odd11.append("%s:%d %s" % (f11, n11, m11.group(0)))
+        for m11 in re.finditer(r"https?://([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)", l11):
+            h11 = m11.group(1)
+            if not (RESERVED11.search(h11) or re.match(r"^(0x[0-9a-f]+|\d+)(\.(0x[0-9a-f]+|\d+))*$", h11, re.I) or h11 in ("schemas.openxmlformats.org", "www.w3.org", "www.apache.org")) and "a.example" not in h11: odd11.append("%s:%d %s" % (f11, n11, m11.group(0)))
+check("11 every address in the tests is on a reserved example domain (no made-up address on a name someone could own)", not odd11, odd11[:5])
+# the test helpers: an offline run, and a dashboard that is really ended
+from unittest.mock import patch
+before11 = os.environ.get("GT_NO_MODEL")
+with patch.dict(os.environ), patch.object(_gt.urllib.request, "urlopen", side_effect=OSError("offline probe")) as net11:
+    os.environ["GT_NO_MODEL"] = "1"; off11 = _gt.model_status(); calls_off11 = net11.call_count
+    os.environ["GT_NO_MODEL"] = "0"; zero11 = _gt.model_status()
+check("11 the offline switch check leaves the environment as it found it, and GT_NO_MODEL=1 asks no model server at all", os.environ.get("GT_NO_MODEL") == before11 and calls_off11 == 0, (before11, os.environ.get("GT_NO_MODEL"), calls_off11))
+check("11 GT_NO_MODEL=1 makes model_status say no with its own reason whatever server runs, and GT_NO_MODEL=0 does not turn it on", off11[0] is False and "GT_NO_MODEL" in off11[1] and "GT_NO_MODEL" not in zero11[1], (off11, zero11))
+rd11 = open(os.path.join(_gt.TESTS, "README.md"), encoding="utf-8").read()
+check("11 tests/README.md documents GT_NO_MODEL and says how totals are counted", "GT_NO_MODEL" in rd11 and "Totals are counted the same way" in rd11)
+child11 = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"]); _gt.stop_dashboard(child11)
+check("11 stop_dashboard ends the process it is given and checks that it is gone", child11.poll() is not None)
+class _Stuck11:   # a process whose taskkill did nothing: the first wait times out, so the known process is ended directly
+    pid = 2147000000; calls = []; _dead = False
+    def poll(self): return 0 if self._dead else None
+    def kill(self): self.calls.append("kill"); self._dead = True
+    def wait(self, timeout=None):
+        if not self._dead: raise subprocess.TimeoutExpired("x", timeout)
+sk11 = _Stuck11(); _gt.stop_dashboard(sk11)
+check("11 stop_dashboard falls back to ending the known process directly when the first attempt left it running", sk11._dead and "kill" in sk11.calls)
+
 shutil.rmtree(TMP, ignore_errors=True)
 print("\n%d checks, %d passed, %d failed, %d skipped" % (len(RES), sum(1 for r in RES if r[1]), sum(1 for r in RES if not r[1]), len(SKIPPED)))
 for r in RES:

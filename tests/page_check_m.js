@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 GaiaMP Holdings LLC
 // Checks of the page's own functions for ready-made steps (taken from index.html, run on a plain stand-in for the page).
 // usage: node page_check_m.js <index.html>   prints a JSON list of [name, ok, detail]
 const fs = require("fs"), vm = require("vm");

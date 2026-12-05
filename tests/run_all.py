@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 GaiaMP Holdings LLC
 # One command for the whole test run: python tests/run_all.py
 # Starts a dashboard for each script that needs one, on its own free port (never 8940 or another port the program or a model server uses)
 # with its own temp jobs folder, runs the scripts, prints one totals line per script and a final line, then stops the dashboard and removes its temp folders.

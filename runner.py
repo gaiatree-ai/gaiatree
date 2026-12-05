@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 GaiaMP Holdings LLC
 # Walks a tree of cards. Knows no job: the cards come from a tree file, the tools from the job's own tools file.
 #   tool step  -> the program runs the card's tool and follows the wire for the status it reports. No LLM call.
 #   LLM card   -> the card's text is put together by assemble.py, sent to the local model, and the answer is checked.
@@ -81,6 +83,9 @@ GUARD = None
 BLOCKS = []
 class WindowStop(Exception):
     """A card that does not fit the context window. The run stops with these words as the reason."""
+
+class CheckStop(WindowStop):
+    """The job check (treecheck.py) found a problem, and the run stops at the card it belongs to (or at the start). Recorded the same way as a window stop: "error: " and the words."""
 
 class Blocked(PermissionError):
     """A built tool tried something its job has no grant for. The message is shown in the run log as is."""
@@ -494,7 +499,10 @@ def main():
     def event(card, kind, result, nxt=None, note_=None, llm=None, shows=None, extra=None):
         e = {"t": datetime.now().isoformat(timespec="seconds"), "card": card["id"] if card else None, "label": card["label"] if card else "",
              "kind": kind, "result": result, "next": nxt, "note": note_}
-        if llm is not None: e["llm"] = llm
+        if llm is not None:
+            e["llm"] = llm
+            if llm.get("stop") == "length":   # the server says the answer ended because it reached the answer room
+                e["note"] = (note_ + "; " if note_ else "") + "the answer filled its answer room of %s tokens (it may be cut short)" % llm.get("room")
         if shows is not None: e["shows"] = shows
         if extra: e.update(extra)
         if a.events: append_line(a.events, e)
@@ -511,30 +519,69 @@ def main():
         return A.prepare_sent(A.sent_slots(card), inp.get("cap") if inp else None, card.get("pick") == "data", values, request_text,
                               on_cut=lambda what, before, after, cap: cuts.append(cut_note(card, what, before, after, cap)))
 
+    WIN = {"noted": False, "called": False}
+    def held_window(card):
+        """the window a card is held to: window in settings.json, or the window the model server says the model is loaded with when that is smaller.
+        Returns (window, loaded window or None, where the number comes from in plain words). A difference is said once per run in the run's log."""
+        setw = int(cfg["window"]); lw = None
+        try: ask = LLM.runtime(cfg) != "ollama" or WIN["called"]   # Ollama loads the model with the window the engine asks for (num_ctx): before this process's first call its list says nothing about this run
+        except ValueError: ask = False
+        if ask:
+            with engine_io(): lw = LLM.loaded_window(cfg)
+        if lw and lw != setw and not (WIN["noted"] or (S is not None and S.get("window_noted"))):
+            WIN["noted"] = True
+            line = ("the model server says the model is loaded with a window of %d tokens, %s than the window of %d in settings.json; the cards are held to %d"
+                    % (lw, "smaller" if lw < setw else "larger", setw, min(lw, setw)) + ("" if lw < setw else " (raise window in settings.json to use more)"))
+            print("%-22s %-10s %s" % (card["label"][:22], "window", line), flush=True)
+            if S is not None: S["log"].append("%-22s %-10s %s" % (card["label"][:22], "window", line)); S["window_noted"] = True
+        if lw and lw < setw: return lw, lw, "the model is loaded with %d, settings.json says %d" % (lw, setw)
+        return setw, lw, "window in settings.json"
+
+    def count_card(card, messages, extra):
+        """the size of what is about to be sent: exact when the server lays out and tokenizes the whole chat; else an estimate, with the system text as measured
+        for this model when the tree holds counts for every fixed part of this card (T["counts"], made by the dashboard's Measure)"""
+        with engine_io(): c = LLM.count(cfg, messages)
+        if c["exact"] or c.get("tokenized_messages"): return c
+        counts = A.counts_for(T, cfg); measured = {p.get("text"): p.get("tokens") for p in counts.get("parts") or []}
+        oh = (counts.get("overhead") or {}).get(card["id"]); ps = A.parts(T, card)
+        if oh is None or not ps or any(measured.get(p["text"]) is None for p in ps): return c
+        fixed = sum(measured[p["text"]] for p in ps) + oh   # the system text and the markers of a system and a user message, measured for this model
+        rest = sum((len(m["content"]) + 3) // 4 for m in messages[1:]) + (20 if extra else 0)
+        return {"tokens": fixed + rest, "exact": False, "how": "estimate: the system text as measured for this model, about 4 characters a token for the rest"}
+
     def ask_llm(card, values, extra=None):
         cuts = []
         values, req = capped(card, values, request if A.input_for(T, card) else None, cuts)
         system = A.system_text(T, card)
         user = A.user_text(T, card, value=req if A.input_for(T, card) else None, values=values)
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}] + (extra or [])
-        room = A.answer_room(card); window = int(cfg["window"])
+        room = A.answer_room(card); name = card.get("label") or card.get("id")
         if room <= 0:
-            raise WindowStop("the card \"%s\" has an answer room of %d tokens; it must be above 0. Nothing was sent to the model" % (card.get("label") or card.get("id"), room))
-        about = sum((len(m["content"]) + 3) // 4 for m in messages) + 20   # the count the sizes use: about 4 characters a token, plus 20 for the chat markers
-        if about + room > window:   # never sent: a model server may cut a request that is too long without saying so
-            raise WindowStop("the card \"%s\" is too big for the window: about %d tokens of text plus %d for the answer, and the window is %d (window in settings.json). Nothing was sent to the model. Have the card made smaller, or raise the window if the model is loaded with more"
-                             % (card.get("label") or card.get("id"), about, room, window))
-        with engine_io():   # the engine's own call to the model server: the only place the guard lets the model address through; no tool code runs inside it
-            r = LLM.chat(cfg, messages, room, **({"schema": A.fields_schema(card)} if A.fields_of(card) else {}))
+            raise WindowStop("the card \"%s\" has an answer room of %d tokens; it must be above 0. Nothing was sent to the model" % (name, room))
+        window, lw, wsrc = held_window(card)
+        c = count_card(card, messages, extra)
+        if c["tokens"] + room > window:   # never sent: a too-long request is stopped here, before any server could cut it
+            raise WindowStop("the card \"%s\" is too big for the window: %s %d tokens of text (%s) plus %d for the answer, and the window is %d (%s). Nothing was sent to the model. Have the card made smaller, or raise the window if the model is loaded with more"
+                             % (name, "exactly" if c["exact"] else "about", c["tokens"], "counted by the model server's tokenizer" if c["exact"] else "an estimate", room, window, wsrc))
+        try:
+            with engine_io():   # the engine's own call to the model server: the only place the guard lets the model address through; no tool code runs inside it
+                r = LLM.chat(cfg, messages, room, **({"schema": A.fields_schema(card)} if A.fields_of(card) else {}))
+        except LLM.TooLong as ex:
+            got = ("it counted %d tokens and the model is loaded with %d" % (ex.tokens, ex.window) if ex.tokens is not None and ex.window is not None else "it said: " + ex.text)
+            raise WindowStop("the model server refused the card \"%s\" as too long for the context the model is loaded with: %s (the engine counted %s %d tokens plus %d for the answer, against a window of %d). Nothing was used. Have the card made smaller, or set window in settings.json to what the model is really loaded with"
+                             % (name, got, "exactly" if c["exact"] else "about", c["tokens"], room, window))
+        WIN["called"] = True
         d = {"prompt_eval_count": r["in"], "eval_count": r["out"]}; secs = r["seconds"]
         raw = (r["text"] or "").strip()
         ans = raw if A.fields_of(card) else raw.replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')   # a fills answer is JSON: its quotes stay as they are, each field's text is cleaned when it is read
-        llm = {"in": d.get("prompt_eval_count"), "out": d.get("eval_count"), "seconds": secs, "window": int(cfg["window"]), "model": cfg["model"],
-               "sent_system": system, "sent_user": user, "answer_raw": raw, "form_ok": None, "estimate": A.estimate(T, card)}
+        llm = {"in": d.get("prompt_eval_count"), "out": d.get("eval_count"), "seconds": secs, "window": window, "model": cfg["model"],
+               "sent_system": system, "sent_user": user, "answer_raw": raw, "form_ok": None, "estimate": A.estimate(T, card, cfg),
+               "count": c["tokens"], "count_exact": c["exact"], "count_how": c["how"], "room": room, "stop": r.get("stop")}
+        if window != int(cfg["window"]) or lw: llm["window_settings"] = int(cfg["window"]); llm["window_loaded"] = lw
         if cuts: llm["cut"] = cuts
-        if (llm["in"] or 0) + (llm["out"] or 0) > window:   # the server holds more than the setting says, and the card is larger than its size shows
-            why = ("the model server counted %d tokens for the card \"%s\" (%d in, %d out), more than the window of %d (window in settings.json). The answer was not used. The card is larger than its size shows: have it made smaller, or set the window to what the model is really loaded with"
-                   % ((llm["in"] or 0) + (llm["out"] or 0), card.get("label") or card.get("id"), llm["in"] or 0, llm["out"] or 0, window))
+        if (llm["in"] or 0) + (llm["out"] or 0) > window:   # the server holds more than the window, and the card is larger than its size shows
+            why = ("the model server counted %d tokens for the card \"%s\" (%d in, %d out), more than the window of %d (%s). The answer was not used. The card is larger than its size shows: have it made smaller, or set the window to what the model is really loaded with"
+                   % ((llm["in"] or 0) + (llm["out"] or 0), name, llm["in"] or 0, llm["out"] or 0, window, wsrc))
             event(card, "write" if card.get("type") == "write" else "pick", ans, note_="not used: over the window", llm=llm)
             raise WindowStop(why)
         if A.fields_of(card):
@@ -645,6 +692,15 @@ def main():
         ledger = os.path.join(run_dir, ST.LEDGER_FILE)
         job_ledger = os.path.join(job_dir, ST.LEDGER_FILE)
         max_steps = int(cfg.get("max_steps") or 200)
+        # ---- the job check, once, on the pinned tree, before the first card. A problem that belongs to one card stops the run when that card is reached (the cards before it run as usual);
+        # a problem that belongs to no one card stops it here. Warnings and notes never stop a run. Not asked for ran_ids (it only words a note).
+        sys.modules.setdefault("runner", sys.modules[__name__])   # run as the program, treecheck.py must find THIS module and not load a second copy
+        import treecheck as TC
+        bd = T.get("budget") if isinstance(T.get("budget"), dict) else {}
+        chk = TC.check_tree(T, tools_src or "", int(cfg["window"]), int(bd.get("window") or cfg["window"]), set(), browser_sites=BR.browser_grant(allow)[0]["sites"], use=cfg)
+        outs = TC.all_outputs(T, tools_src or "")
+        if chk["tree_level"]:
+            raise CheckStop("the job check found %s that belongs to no one card, so the run did not start and nothing was run: %s" % ("a problem" if len(chk["tree_level"]) == 1 else "%d problems" % len(chk["tree_level"]), " ".join(chk["tree_level"])))
 
         def save():
             if tools is not None: S["tool_state"] = {k: v for k, v in getattr(tools, "STATE", {}).items() if isinstance(v, (str, int, list, dict))}
@@ -668,8 +724,23 @@ def main():
                     if v is not None: out[s["name"]] = v; continue
                 g = S["given"].get(s.get("from") or "", {})
                 nm = s["name"]   # a key that starts with an underscore is the engine's own note (for example _note): never handed to a slot, named or not
-                out[nm] = g[nm] if (nm in g and not str(nm).startswith("_")) else next((v for k, v in g.items() if not str(k).startswith("_")), "")
+                if s.get("who") == "you": out[nm] = g[nm] if (nm in g and not str(nm).startswith("_")) else next((v for k, v in g.items() if not str(k).startswith("_")), ""); continue
+                out[nm] = taken(g, nm, s.get("take"), outs.get(s.get("from") or ""))
             return out
+        def taken(g, nm, take, have):
+            """the value a slot receives from the values the earlier card handed on (g; the engine's notes, keys that start with an underscore, are never handed on). have: the names that card can hand on, or None when they cannot be known.
+            The wanted name is `take` when the slot has one, else the slot's own name; capital letters and spaces around it do not matter. A card that can hand on that name but did not this time gives an empty value, never another value.
+            Only when the wanted name is one the card never declares (a tree from before `take`) does the slot get the first value, as it always did."""
+            vals = {k: v for k, v in g.items() if not str(k).startswith("_")}
+            want = take.strip() if isinstance(take, str) and take.strip() else None
+            nn = TC.norm_name(want if want is not None else nm)
+            if want is not None and want in vals: return vals[want]
+            if want is None and nm in vals: return vals[nm]
+            m = next((v for k, v in vals.items() if TC.norm_name(k) == nn), None)
+            if m is not None or any(TC.norm_name(k) == nn for k in vals): return m if m is not None else ""
+            if have is not None and nn in {TC.norm_name(x) for x in have}: return ""
+            if want is not None: return ""   # take names a value the card does not hand on: the job check says so, and the slot is left empty
+            return next(iter(vals.values()), "")
         def go(card, i): return [x for x in card.get("next") or [] if x][i]["to"]
         def fill(template, vals):
             """a template's {Slot name} blanks filled from vals (a blank with no value stays empty)"""
@@ -743,6 +814,9 @@ def main():
             card = A.block_by(T, S["at"]); cur["card"] = card
             if card is None:
                 S["why"] = "no card with id " + str(S["at"]); S["at"] = "@ask"; continue
+            if chk["by_card"].get(card["id"]):
+                bad = chk["by_card"][card["id"]]
+                raise CheckStop("the job check found %s on the card \"%s\" (%s), so nothing was run for this card (no tool call, no model call): %s" % ("a problem" if len(bad) == 1 else "%d problems" % len(bad), card.get("label") or card["id"], card["id"], " ".join(bad)))
             S["step"] += 1
             if S["step"] > max_steps:
                 S["why"] = "the run stopped after %d steps, the limit (max_steps in settings.json); a loop in the tree may never end" % max_steps

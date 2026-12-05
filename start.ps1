@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 GaiaMP Holdings LLC
 # Starts the GaiaTree dashboard on this computer only (127.0.0.1).
 # It reads launch.json (written by install.ps1): the exact Python and the port that setup found. Without it, it uses "python" and port 8940.
 # Windows PowerShell 5.1 compatible. start.cmd calls this file.

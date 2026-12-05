@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 GaiaMP Holdings LLC
 # Puts a card's text together from the card's own parts, its connections and its slots. Same rules as the page.
 # No wording of its own: every word comes from the tree file. Only option letters, " - " and ":" are added.
 import json, sys
@@ -197,16 +199,30 @@ def answer_room(card):
     """the tokens left for the answer: the card's answerRoom, else the same default the engine asks with (60 for a card that writes, 8 for one that picks)"""
     return int(card.get("answerRoom") or (fills_room(card) if fields_of(card) else 60 if card.get("type") == "write" else 8))
 
-def estimate(T, card):
-    """Token estimate for a written LLM card: {"fixed", "room", "answer", "total"}. None for a card that is not written."""
+def counts_for(T, use=None):
+    """The tree's measured counts (T["counts"]) when they were made for the model in use, else {} (every size is then an estimate).
+    use: the settings (model; host and runtime too when the counts name them) or a model name. None takes the counts as they are."""
+    c = T.get("counts")
+    if not isinstance(c, dict): return {}
+    if use is None: return c
+    cfg = {"model": use} if isinstance(use, str) else (use or {})
+    if not c.get("model") or c.get("model") != cfg.get("model"): return {}
+    if c.get("host") and cfg.get("host") and str(c["host"]).rstrip("/") != str(cfg["host"]).rstrip("/"): return {}
+    if c.get("runtime") and str(c["runtime"]).lower() != str(cfg.get("runtime") or "ollama").lower(): return {}
+    return c
+
+def estimate(T, card, use=None):
+    """Token estimate for a written LLM card: {"fixed", "room", "answer", "total"}. None for a card that is not written.
+    use: the settings or model in use; counts measured for another model are not used (see counts_for)."""
     import math
     if not is_written(card): return None
-    measured = {p.get("text"): p.get("tokens") for p in (T.get("counts") or {}).get("parts") or []}
+    counts = counts_for(T, use)
+    measured = {p.get("text"): p.get("tokens") for p in counts.get("parts") or []}
     fixed = 0
     for p in parts(T, card):
         if p["key"] == "done": continue
         fixed += measured[p["text"]] if measured.get(p["text"]) is not None else math.ceil(len(p["text"]) / 4)
-    fixed += ((T.get("counts") or {}).get("overhead") or {}).get(card["id"], 0)
+    fixed += (counts.get("overhead") or {}).get(card["id"], 0)
     room = 0
     inp = input_for(T, card)
     if inp: room += inp.get("cap") or 0
@@ -218,14 +234,15 @@ def estimate(T, card):
     answer = answer_room(card)
     return {"fixed": fixed, "room": room, "answer": answer, "total": fixed + room + answer}
 
-def size_report(T, card):
+def size_report(T, card, use=None):
     """Token table for a written LLM card, for the dashboard. None if the card is not written.
-    parts: each fixed part {label, tokens, tag} (tag measured when the part's exact text is in counts.parts, else estimate = ceil(chars/4));
+    parts: each fixed part {label, tokens, tag} (tag measured when the part's exact text is in counts.parts measured for the model in use, else estimate = ceil(chars/4));
     room: the parts that change {label, tokens}; answer: room for the answer; fixed, room_total, total (same sums as estimate(),
-    except that a card with no measured overhead gets a default of 20 for the chat markers instead of 0)."""
+    except that a card with no measured overhead gets a default of 20 for the chat markers instead of 0).
+    use: the settings or model in use; counts measured for another model are treated as absent (see counts_for)."""
     import math
     if not is_written(card): return None
-    counts = T.get("counts") or {}
+    counts = counts_for(T, use)
     measured = {p.get("text"): p.get("tokens") for p in counts.get("parts") or []}
     out, opt, all_known = [], None, True
     for p in parts(T, card):

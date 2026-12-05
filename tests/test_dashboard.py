@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 GaiaMP Holdings LLC
 # Tests for the dashboard. Plain Python, standard library: python tests/test_dashboard.py
 # Run alone, it starts its own dashboard on a free port with a temp jobs folder (copied from tests/fixtures/jobs); run_all.py hands it one instead.
 # It makes its own made-up jobs (names start with zz-) in that temp folder; everything is removed at the end.
@@ -577,7 +579,7 @@ try:
     t_in = {"title": "t", "start": "in", "blocks": [{"id": "in", "label": "Req", "kind": "input", "value": "hi", "next": [{"to": "a"}]}, tcard("a", [{"to": "@end", "when": "ok"}], slots=[{"name": "Msg", "who": "you", "from": "in"}])]}
     rr = TU.check_tree(t_in, tools_src, 4096, 0, set()); t_in["blocks"][1]["slots"][0]["who"] = "tool"; rr2 = TU.check_tree(t_in, tools_src, 4096, 0, set())
     check("F A3 check_tree accepts a you slot fed by an input card with no gives (the runner hands it the request); another kind of slot from it still needs gives",
-          not any("hands nothing on" in p for p in rr["problems"]) and any("hands nothing on" in p for p in rr2["problems"]), (rr["problems"], rr2["problems"]))
+          not any("hands no values on" in p for p in rr["problems"]) and any("hands no values on" in p for p in rr2["problems"]), (rr["problems"], rr2["problems"]))
     import samplekit as SK3
     dsk = tempfile.mkdtemp(prefix="gt_skcase_"); SK3.save_sample(dsk, "ReadFile", "a.csv", text="x")
     try: pth, rel = SK3.resolve(dsk, "ReadFile", "a.csv"); okr = os.path.isfile(pth)
@@ -823,29 +825,177 @@ try:
     check("K B4 settings.local.json beside settings.json is read after it (its values win), and a missing or unreadable file changes nothing", k0["model"] == "m1" and "api_key" not in k0 and k1["model"] == "m2" and k1["api_key"] == "local-only" and k1["host"] == "http://h1" and k1["window"] == 1000 and k2["model"] == "m1", (k0, k1, k2))
     settings = json.load(open(os.path.join(POC, "settings.json"))); import server as _SV10; lim = _SV10.claude_limits(settings); check("10 the settings name a model and host, and the Claude spending and time limits resolve to positive values", settings.get("model") and settings.get("host") and lim[0] > 0 and lim[1] > 0, (settings, lim))
     check("10 the program has the kit and the page", os.path.isfile(os.path.join(POC, "kit", "01_role.md")) and os.path.isfile(os.path.join(POC, "dashboard", "index.html")), "")
-    mr = os.path.join(POC, "make_release.py")
-    if not os.path.isfile(mr):
-        print("n/a   10 the 7 checks that build a release with make_release.py  <- that script is not part of the public release (not counted as skipped)", flush=True)
-    else:
-        out = os.path.join(tempfile.mkdtemp(prefix="gt-rel-"), "release")
-        r = subprocess.run([sys.executable, mr, out], capture_output=True, text=True, cwd=POC)
-        check("10 make_release builds a release", r.returncode == 0 and os.path.isfile(os.path.join(out, "runner.py")) and os.path.isfile(os.path.join(out, "dashboard", "server.py")), r.stdout[-300:] + r.stderr[-300:])
-        names = [os.path.join(dp, f) for dp, _, fs in os.walk(out) for f in fs]
-        check("10 the release has no jobs, runtimes, caches or run data", not any(("jobs" + os.sep in n) or "_runtimes" in n or "__pycache__" in n or n.endswith(".pyc") or "runs" + os.sep in n for n in names), [n for n in names if "jobs" in n][:3])
-        settings = json.load(open(os.path.join(out, "settings.json"))); check("10 the release settings are the defaults, with a spending cap", settings.get("claude_max_usd") and settings.get("max_steps"), settings)
-        check("10 the release has the kit and the page", os.path.isfile(os.path.join(out, "kit", "01_role.md")) and os.path.isfile(os.path.join(out, "dashboard", "index.html")), "")
-        bad = tempfile.mkdtemp(prefix="gt-relbad-"); shutil.copytree(POC, os.path.join(bad, "poc"), ignore=shutil.ignore_patterns("jobs", "__pycache__", "_runtimes"))
-        open(os.path.join(bad, "poc", "dashboard", "treeutil.py"), "a", encoding="utf-8").write(chr(10) + "# C:" + BS + "Users" + BS + "someone" + BS + "x" + chr(10))
-        r = subprocess.run([sys.executable, os.path.join(bad, "poc", "make_release.py"), os.path.join(bad, "out")], capture_output=True, text=True, cwd=os.path.join(bad, "poc"))
-        check("10 a Windows user path in a shipped file fails the release with a list", r.returncode != 0 and "treeutil.py" in r.stdout + r.stderr, r.stdout[-300:] + r.stderr[-300:])
-        shutil.rmtree(os.path.join(bad, "poc", "dashboard", "__pycache__"), ignore_errors=True)
-        open(os.path.join(bad, "poc", "dashboard", "treeutil.py"), "w", encoding="utf-8").write(open(os.path.join(DASH, "treeutil.py"), encoding="utf-8").read())
-        r = subprocess.run([sys.executable, os.path.join(bad, "poc", "make_release.py"), os.path.join(bad, "out2"), "--deny", "treeutil"], capture_output=True, text=True, cwd=os.path.join(bad, "poc"))
-        check("10 a word from the deny list fails the release", r.returncode != 0 and "treeutil" in r.stdout + r.stderr, r.stdout[-200:])
-        ser = open(os.path.join(bad, "poc", "dashboard", "treeutil.py"), "a", encoding="utf-8"); ser.write(chr(10) + 'DEVICE_SERIAL = "R58M12ABCDE"' + chr(10)); ser.close()
-        r = subprocess.run([sys.executable, os.path.join(bad, "poc", "make_release.py"), os.path.join(bad, "out3")], capture_output=True, text=True, cwd=os.path.join(bad, "poc"))
-        check("10 a device serial in a shipped file fails the release", r.returncode != 0 and "serial" in (r.stdout + r.stderr).lower(), r.stdout[-300:])
-        shutil.rmtree(bad, ignore_errors=True)
+    # ------------------------------------------------------------ W3: setup that goes on when the hardware cannot be read, an optional -Python, and no unused host in launch.json
+    ins = open(os.path.join(POC, "install.ps1"), encoding="utf-8").read(); stp = open(os.path.join(POC, "start.ps1"), encoding="utf-8").read()
+    hw_blk = re.search(r"# Memory and graphics card.*?(?=\nSay \"\"\nSay \"2\. Local model server\")", ins, re.S)
+    check("W3 install.ps1 has the parameters -Python, -MemoryGb and -VideoMemoryGb, each used only when given", all(x in ins for x in ("[string]$Python", "[double]$MemoryGb", "[double]$VideoMemoryGb")) and "if ($Python) { $cands" in ins and "if ($MemoryGb -gt 0)" in ins and "if ($VideoMemoryGb -gt 0)" in ins, "")
+    check("W3 the hardware queries are inside try blocks and the block has no prompt (an unattended run does not wait)", hw_blk is not None and hw_blk.group(0).count("try {") >= 3 and "Read-Host" not in hw_blk.group(0), "")
+    check("W3 install.ps1 does not write a host field into launch.json, and start.ps1 does not read one", "$launch = [ordered]@{ python = $py; port = $Port }" in ins and "host = $settings.host" not in ins and "$l.host" not in stp, "")
+    if shutil.which("powershell") and hw_blk:
+        def ps_run(body, name):
+            d_ps = tempfile.mkdtemp(prefix="gt-w3-"); f_ps = os.path.join(d_ps, name)
+            with open(f_ps, "w", encoding="utf-8-sig") as fh: fh.write(body)
+            pr_ = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", f_ps], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+            shutil.rmtree(d_ps, ignore_errors=True); return pr_.stdout + pr_.stderr
+        head_ps = '$ErrorActionPreference = "Stop"\nfunction Good($t) { Write-Host ("GOOD " + $t) }\nfunction Miss($t) { Write-Host ("MISS " + $t) }\nfunction Get-CimInstance { throw "Access denied" }\n'
+        tail_ps = '\nWrite-Host ("RAM=" + $ramGb + " KNOWN=" + $hwKnown)\n'
+        o1 = ps_run(head_ps + "$MemoryGb = 0; $VideoMemoryGb = 0\n" + hw_blk.group(0) + tail_ps, "hw1.ps1")
+        check("W3 a refused hardware query does not stop setup: it says in plain words that the hardware could not be read, names the two parameters, and goes on", "MISS the hardware could not be read" in o1 and "-MemoryGb" in o1 and "-VideoMemoryGb" in o1 and "KNOWN=False" in o1 and "Access denied" in o1, o1[-400:])
+        o2 = ps_run(head_ps + "$MemoryGb = 16; $VideoMemoryGb = 8\n" + hw_blk.group(0) + tail_ps, "hw2.ps1")
+        check("W3 with -MemoryGb and -VideoMemoryGb given, those numbers are used when the query is refused", "RAM=16 KNOWN=True" in o2 and "MISS" not in o2 and "16 GB of memory" in o2, o2[-400:])
+        py_blk = re.search(r"\$py = \$null; \$pyVer = \"\".*?(?=\nif \(\$py\) \{ Good)", ins, re.S)
+        o3 = ps_run('$Python = "%s"\n' % sys.executable.replace("'", "''") + (py_blk.group(0) if py_blk else "") + '\nWrite-Host ("PY=" + $py)\n', "py1.ps1")
+        check("W3 -Python with a path that runs is the Python used", py_blk is not None and ("PY=" + sys.executable).lower() in o3.lower(), o3[-300:])
+        o4 = ps_run('$Python = "%s"\n' % os.path.join(tempfile.gettempdir(), "no_such_folder", "python.exe") + (py_blk.group(0) if py_blk else "") + '\nWrite-Host ("PY=" + $py)\n', "py2.ps1")
+        check("W3 -Python with a path that does not exist is not replaced by another Python: none is used, and the script then names the path", o4.strip().endswith("PY=") and "the Python you gave with -Python" in ins, o4[-300:])
+    else: skip("W3 PowerShell runs of the hardware and Python blocks", "no powershell on this computer")
+
+    # ------------------------------------------------------------ 11: Measure with the model server's token counter
+    # A fake OpenAI-style server in this process: one token per word, 5 tokens of chat template per message. Measure runs in this process (SV.do_measure).
+    import http.server as _hs11, socketserver as _ss11, threading as _th11
+    X11 = {"chats": [], "tok": 0, "tmpl": True}   # tmpl: the server also lays the whole chat out itself (/apply-template, 5 template words a message)
+    class _H11(_hs11.BaseHTTPRequestHandler):
+        def _send(self, code, obj):
+            d = json.dumps(obj).encode(); self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
+        def do_GET(self): self._send(404, {"error": "not found"})
+        def do_POST(self):
+            b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path == "/v1/tokenize": X11["tok"] += 1; return self._send(200, {"tokens": [1] * len((b.get("content") or "").split())})
+            if self.path == "/apply-template": return self._send(200, {"prompt": " ".join("t t t t t " + (m.get("content") or "") for m in b["messages"])}) if X11["tmpl"] else self._send(404, {"error": "not found"})
+            if self.path != "/v1/chat/completions": return self._send(404, {"error": "not found"})
+            X11["chats"].append(b); self._send(200, {"choices": [{"message": {"content": "x"}, "finish_reason": "length"}], "usage": {"prompt_tokens": sum(len((m.get("content") or "").split()) + 5 for m in b["messages"]), "completion_tokens": 1}})
+        def log_message(self, *a): pass
+    srv11 = _ss11.TCPServer(("127.0.0.1", 0), _H11); _th11.Thread(target=srv11.serve_forever, daemon=True).start()
+    d11 = tempfile.mkdtemp(prefix="gt_m11_"); s11 = os.path.join(d11, "settings.json"); host11 = "http://127.0.0.1:%d" % srv11.server_address[1]
+    json.dump({"runtime": "openai", "host": host11, "model": "m-tok", "window": 4096}, open(s11, "w")); _o11 = os.environ.get("GAIATREE_SETTINGS")
+    jid11 = make_job("Reply to every customer message in one line."); created.append(jid11); put_tree(jid11, TREE)
+    try:
+        os.environ["GAIATREE_SETTINGS"] = s11
+        code11, r11 = SV.do_measure(SV.get_job(jid11), {"all": True})
+    finally:
+        if _o11 is None: os.environ.pop("GAIATREE_SETTINGS", None)
+        else: os.environ["GAIATREE_SETTINGS"] = _o11
+    c11 = (r11 or {}).get("counts") or {}; T11 = json.load(open(os.path.join(JOBS, jid11, "tree.json"), encoding="utf-8"))
+    import assemble as A11; w11 = A11.block_by(T11, "w1")
+    check("11 Measure on a server that lays the whole chat out itself and has a tokenizer succeeds and stores how, for which model, server and runtime the counts were made", code11 == 200 and c11.get("how") == "the model server's tokenizer" and c11.get("model") == "m-tok" and c11.get("host") == host11 and c11.get("runtime") == "openai", (code11, r11))
+    check("11 each fixed part is counted by the tokenizer, exactly, with no model call for the parts (the server lays the chat out itself, so no template call is needed)", X11["tok"] >= len(A11.parts(T11, w11)) and len(X11["chats"]) == 0
+          and all(p["tokens"] == len(p["text"].split()) for p in c11.get("parts") or []), (X11, c11.get("parts")))
+    check("11 the chat-markers line is the template's tokens the engine's stop uses (5 a message, two messages: 10)", (c11.get("overhead") or {}).get("w1") == 10, c11.get("overhead"))
+    rep11 = A11.size_report(T11, w11, {"model": "m-tok", "host": host11, "runtime": "openai"}); rep11o = A11.size_report(T11, w11, {"model": "another", "host": host11, "runtime": "openai"})
+    check("11 the measured sizes show as measured for this model and as estimates for another model", all(p["tag"] == "measured" for p in rep11["parts"]) and all(p["tag"] == "estimate" for p in rep11o["parts"]), (rep11["parts"], rep11o["parts"]))
+    check("11 the cards the measure returns are reported for the model in use", all(all(p["tag"] == "measured" for p in c["parts"]) for c in (r11 or {}).get("cards") or [{"parts": [{"tag": "x"}]}]), (r11 or {}).get("cards"))
+    # a tokenizer alone no longer makes the count exact: Measure falls back to 1-token model calls
+    X11.update(chats=[], tok=0, tmpl=False); jid11b = make_job("Reply to every customer message in one line."); created.append(jid11b); put_tree(jid11b, TREE)
+    try:
+        os.environ["GAIATREE_SETTINGS"] = s11
+        code11b, r11b = SV.do_measure(SV.get_job(jid11b), {"all": True})
+    finally:
+        if _o11 is None: os.environ.pop("GAIATREE_SETTINGS", None)
+        else: os.environ["GAIATREE_SETTINGS"] = _o11
+    c11b = (r11b or {}).get("counts") or {}
+    check("11 Measure on a tokenizer-only server (no /apply-template) falls back to 1-token model calls and says so", code11b == 200 and c11b.get("how") == "1-token calls to the model" and len(X11["chats"]) > len(A11.parts(T11, w11)) and X11["tok"] <= 4, (code11b, c11b.get("how"), len(X11["chats"]), X11["tok"]))
+    srv11.shutdown(); srv11.server_close(); shutil.rmtree(d11, ignore_errors=True)
+
+    # ======================================================  N  the job check: answer room, the value a slot takes, a loop with no way out
+    import treeutil as TUN, steps as STN
+    TOOLN = "def mk(slots): return ('ok', {'Alpha': '1', 'Beta': '2'})\ndef one(slots): return ('ok', {'Only': '1'})\ndef mk_x(slots): return ('ok', dict())\ndef use(slots): return ('ok', {})\n"
+    def wn(to, when="ok"): return {"to": to, "when": when, "means": "x"}
+    def ctn(i, name, wires, slots=None): return {"id": i, "label": i.upper(), "type": "tool", "tool": {"name": name}, "slots": slots or [], "next": wires}
+    def chn(blocks, start=None, tools=TOOLN): return TUN.check_tree({"title": "t", "start": start or blocks[0]["id"], "blocks": blocks}, tools, 4096, 0, set())
+    def has_n(lst, *words): return any(all(w in x for w in words) for x in lst)
+    wcn = lambda **k: {"id": "w", "label": "Write it", "type": "write", "instruction": "Write.", "answer": "One line.", "slots": [], "next": [{"to": "@end"}], **k}
+    for val, bad in ((0, True), (-5, True), ("abc", True), (2.5, True), (True, True), ("0", True), (1, False), (60, False), ("60", False), (None, False), ("", False)):
+        r_ = chn([wcn(answerRoom=val)])
+        check("N the job check: an answer room of %s is %s" % (json.dumps(val), "a problem on that card" if bad else "fine"), has_n(r_["problems"], "answer room") == bad and (not bad or has_n(r_["by_card"].get("w", []), "answer room")), r_["problems"])
+    r_ = TUN.check_tree({"title": "t", "start": "p", "blocks": [{"id": "p", "label": "Pick", "instruction": "Choose.", "slots": [], "answerRoom": 0, "next": [{"to": "@end", "when": "yes"}, {"to": "@ask", "when": "no"}]}]}, "", 4096, 0, set())
+    check("N the job check: an answer room of 0 on a pick card is a problem too", has_n(r_["problems"], "answer room of 0"), r_["problems"])
+    # take
+    def slot_tree(producer, slots, tools=TOOLN): return chn([ctn("m", producer, [wn("u")]), ctn("u", "use", [wn("@end")], slots)], tools=tools)
+    sl = lambda name, **k: dict({"name": name, "who": "tool", "from": "m"}, **k)
+    r_ = slot_tree("mk", [sl("Other", take="Beta")]); check("N take: a value the earlier card hands on is fine, with no warning", not r_["problems"] and not r_["warnings"], (r_["problems"], r_["warnings"]))
+    r_ = slot_tree("mk", [sl("Other", take=" beta ")]); check("N take: letter case and spaces around the name do not matter", not r_["problems"] and not r_["warnings"], (r_["problems"], r_["warnings"]))
+    r_ = slot_tree("mk", [sl("Other", take="Gamma")]); check("N take: a value the earlier card does not hand on is a problem on the receiving card that names the slot, the value and what the card hands on",
+        has_n(r_["problems"], "Other", "Gamma", "Alpha, Beta") and has_n(r_["by_card"].get("u", []), "Gamma"), r_["problems"])
+    r_ = slot_tree("mk", [sl("Other", take=5)]); check("N take: something that is not text is a problem", has_n(r_["problems"], "take set to 5"), r_["problems"])
+    r_ = slot_tree("mk", [sl("Thing")]); check("N take: no take and a name that matches nothing, from a card that hands on two values, is a warning that names the slot, the card, the values and take",
+        not r_["problems"] and has_n(r_["warnings"], "Thing", "M", "Alpha, Beta", "take"), (r_["problems"], r_["warnings"]))
+    r_ = slot_tree("mk", [sl("beta")]); check("N take: a name that matches a value (whatever its letter case) has no warning", not r_["warnings"] and not r_["problems"], r_["warnings"])
+    r_ = slot_tree("one", [sl("Thing")]); check("N take: with only one value to take there is nothing to confuse, so no warning", not r_["warnings"] and not r_["problems"], r_["warnings"])
+    r_ = slot_tree("mk_x", [sl("Thing")]); check("N take: when the card's values cannot be known without running it, there is no warning and no problem", not r_["warnings"] and not r_["problems"], (r_["warnings"], r_["problems"]))
+    r_ = slot_tree("mk", [sl("Other", take="Anything", who="you")]); check("N take: it is ignored on a slot the user fills in", not has_n(r_["problems"], "Anything"), r_["problems"])
+    # a loop with no way out
+    r_ = chn([ctn("a", "use", [wn("b")]), ctn("b", "use", [wn("a")])]); check("N loop: two cards that wire only to each other are a problem that names both, tied to each of them",
+        has_n(r_["problems"], "wire only to each other", '"A"', '"B"') and has_n(r_["by_card"].get("a", []), "wire only to each other") and has_n(r_["by_card"].get("b", []), "wire only to each other") and not r_["tree_level"], (r_["problems"], r_["by_card"]))
+    r_ = chn([ctn("a", "use", [wn("b")]), ctn("b", "use", [wn("a"), wn("@end", "done")])]); check("N loop: a loop with a wire to the end is not a problem", not has_n(r_["problems"], "wire only to each other"), r_["problems"])
+    r_ = chn([ctn("a", "use", [wn("b")]), ctn("b", "use", [wn("a"), wn("@ask", "stuck")])]); check("N loop: a wire to a stop is a way out too", not has_n(r_["problems"], "wire only to each other"), r_["problems"])
+    r_ = chn([ctn("a", "use", [wn("b")]), ctn("b", "use", [wn("a"), wn("c", "other")]), ctn("c", "use", [wn("@end")])]); check("N loop: a wire to another card outside the loop is a way out", not has_n(r_["problems"], "wire only to each other"), r_["problems"])
+    r_ = chn([ctn("a", "use", [wn("a")])]); check("N loop: a card that wires only to itself is a problem", has_n(r_["problems"], "wire only to each other", '"A"'), r_["problems"])
+    r_ = chn([ctn("a", "use", [wn("b")]), ctn("b", "use", [wn("c")]), ctn("c", "use", [wn("b")])]); check("N loop: a loop reached from a card outside it names only the loop's cards", has_n(r_["problems"], "wire only to each other", '"B"', '"C"') and not has_n(r_["by_card"].get("a", []), "wire only to each other"), r_["by_card"])
+    ds = STN.status_names("@each")
+    r_ = chn([{"id": "e", "label": "E", "type": "tool", "tool": {"name": "@each"}, "slots": [{"name": "List", "who": "fixed", "value": "x"}], "next": [{"to": "x", "when": ds[0]}, {"to": "@end", "when": ds[1]}]}, ctn("x", "use", [wn("e")])])
+    check("N loop: steps that repeat inside one card, and a list step that comes back to itself with a way out, are not a loop", not has_n(r_["problems"], "wire only to each other"), r_["problems"])
+    seen_fx = []
+    for jn in sorted(os.listdir(_gt.FIXTURES)):
+        tp_ = os.path.join(_gt.FIXTURES, jn, "tools.py"); tr_ = json.load(open(os.path.join(_gt.FIXTURES, jn, "tree.json"), encoding="utf-8"))
+        r_ = TUN.check_tree(tr_, open(tp_, encoding="utf-8").read() if os.path.exists(tp_) else "", 4096, 0, set()); seen_fx.append(jn)
+        check("N the bundled job %s has no loop without a way out, no bad answer room and no bad take" % jn, not has_n(r_["problems"], "wire only to each other") and not has_n(r_["problems"], "answer room") and not has_n(r_["problems"], " take "), [p for p in r_["problems"] if "wire only" in p or "answer room" in p or " take " in p])
+    check("N the bundled jobs were found", len(seen_fx) >= 3, seen_fx)
+    # which problems stop a run
+    big = wcn(slots=[{"name": "Facts", "who": "fixed", "value": "word " * 4000, "send": True}])
+    r_ = chn([big]); check("N a size over the window stays a problem to show but does not stop a run (the run measures the real text itself)", has_n(r_["problems"], "over the model's window") and not has_n(r_["by_card"].get("w", []), "over the model's window"), (r_["problems"], r_["by_card"]))
+    r_ = TUN.check_tree({"title": "t", "start": "", "blocks": [ctn("a", "use", [wn("@end")])]}, TOOLN, 4096, 0, set()); check("N a problem tied to no card is in tree_level, not in any card", has_n(r_["tree_level"], "first card") and not r_["by_card"], (r_["tree_level"], r_["by_card"]))
+    r_ = chn([ctn("a", "use", [wn("@end")]), ctn("z", "use", [wn("@end")])]); check("N cards no route reaches are a problem to show, tied to no card a run reaches", has_n(r_["problems"], "can not be reached") and not r_["tree_level"] and not r_["by_card"], (r_["tree_level"], r_["by_card"]))
+    # ------------------------------------------------------------ 12: small general tidy-ups (fingerprints not for security, http and https only, the log table's note and form label)
+    import llm as _L12
+    _src12 = {n: open(os.path.join(POC, n), encoding="utf-8").read() for n in ("browser.py", "steps.py", os.path.join("dashboard", "testkit.py"), os.path.join("dashboard", "server.py"), os.path.join("dashboard", "index.html"), os.path.join("dashboard", "claude_tools.py"))}
+    _sha12 = [m for t in _src12.values() for m in re.findall(r"hashlib\.sha1\([^\n]*", t)]
+    check("12 every SHA-1 fingerprint in the program is marked as not used for security", len(_sha12) >= 8 and all("usedforsecurity=False" in m for m in _sha12), str([m[:60] for m in _sha12 if "usedforsecurity=False" not in m]))
+    _bad12 = []
+    for _u12 in ("file:///C:/x", "ftp://127.0.0.1/x", "127.0.0.1:11434/api/ps"):
+        try: _L12._call(_u12, timeout=1); _bad12.append(_u12)
+        except ValueError as ex: _bad12 += [] if "http://" in str(ex) else [_u12]
+        except Exception: _bad12.append(_u12)
+    check("12 the model client refuses an address that is not http or https, in plain words, before any request", _bad12 == [], str(_bad12))
+    check("12 the Claude tools only call this computer's dashboard", "if not url.startswith(\"http://127.0.0.1:\"): raise ValueError" in _src12[os.path.join("dashboard", "claude_tools.py")], "")
+    check("12 the log table's rows carry the call's note, and the page shows it beside the card", "\"note\": e.get(\"note\")" in _src12[os.path.join("dashboard", "server.py")] and "r.note ? \"  (\" + r.note + \")\"" in _src12[os.path.join("dashboard", "index.html")], "")
+    check("12 a form that was never checked is labeled so, not as a wrong form (both places)", _src12[os.path.join("dashboard", "index.html")].count("l.form_ok === false ? \"wrong form\" : \"form not checked\"") == 2, "")
+
+    # ------------------------------------------------------------ 13: review fixes in the job check: a declared value the tool did not return, a source that hands on a value without gives, gates with any answer words
+    TOOL13 = "def mkd(slots):\n    o = {}\n    o['A'] = '1'\n    return ('ok', o)\ndef mk_x(slots): return ('ok', dict())\ndef use(slots): return ('ok', {})\n"
+    r_ = chn([dict(ctn("m", "mkd", [wn("u")]), gives=["A", "B"]), ctn("u", "use", [wn("@end")], [{"name": "A", "who": "tool", "from": "m"}, {"name": "B", "who": "tool", "from": "m"}])], tools=TOOL13)
+    r2_ = chn([dict(ctn("m", "mkd", [wn("u")]), gives=["A", "B"]), ctn("u", "use", [wn("@end")], [{"name": "C", "who": "tool", "from": "m"}])], tools=TOOL13)
+    check("13 a tool card that declares A and B and returns only A: the job check knows both names (no problem for a slot taking B, and a slot with neither name is told they are A, B)", not r_["problems"] and has_n(r2_["warnings"], "hands on A, B"), (r_["problems"], r2_["warnings"]))
+    r_ = chn([dict(ctn("m", "mkd", [wn("u")]), gives=["A", "B"]), ctn("u", "use", [wn("@end")], [{"name": "C", "who": "tool", "from": "m", "take": "C"}])], tools=TOOL13)
+    check("13 the same card: a slot that takes a name it neither declares nor returns is still a problem", has_n(r_["problems"], "C"), r_["problems"])
+    wsrc = lambda **k: dict({"id": "m", "label": "Write it", "type": "write", "instruction": "Write.", "answer": "One line.", "slots": [], "next": [wn("u")]}, **k)
+    useu = lambda nm: ctn("u", "use", [wn("@end")], [{"name": nm, "who": "tool", "from": "m"}])
+    r_ = chn([wsrc(), useu("Text")], tools=TOOL13)
+    check("13 a write card with no gives still hands on its Text: a slot taking it is not a problem", not r_["problems"], r_["problems"])
+    r_ = chn([wsrc(fields=[{"name": "Name", "kind": "text", "means": "a name"}]), useu("Name")], tools=TOOL13)
+    check("13 a write card with fields and no gives hands on its fields: a slot taking one is not a problem", not r_["problems"], r_["problems"])
+    r_ = chn([{"id": "m", "label": "Req", "kind": "input", "value": "hi", "next": [wn("u")]}, useu("Anything")], tools=TOOL13)
+    check("13 a source that hands nothing on is a problem, in the reviewer's words (hands no values on)", has_n(r_["problems"], "has a slot Anything taken from", "which hands no values on."), r_["problems"])
+    gate13 = lambda nxt: {"id": "g", "label": "Ask", "type": "gate", "say": "Go?", "slots": [], "next": nxt}
+    r_ = chn([ctn("a", "use", [wn("g")]), gate13([{"to": "a", "answer": "again"}, {"to": "@end", "answer": "end"}])], tools=TOOL13)
+    check("13 a gate whose wires answer again and end is fine", not r_["problems"], r_["problems"])
+    r_ = chn([ctn("a", "use", [wn("g")]), gate13([{"to": "a", "answer": "ok"}, {"to": "@end"}])], tools=TOOL13)
+    check("13 a gate with a wire that has no answer word is a problem, in the reviewer's words", has_n(r_["problems"], "needs an answer word on every wire"), r_["problems"])
+    r_ = chn([ctn("a", "use", [wn("g")]), gate13([])], tools=TOOL13)
+    check("13 a gate with no wires is a problem too", has_n(r_["problems"], "needs an answer word on every wire"), r_["problems"])
+
+    # Offline dashboard settings must isolate readiness probes from real model servers.
+    from unittest.mock import patch as _patch_offline
+    _offline_dir = tempfile.mkdtemp(prefix="gt_offline_ready_")
+    try:
+        with _patch_offline.dict(os.environ, {"GT_NO_MODEL": "1"}), _patch_offline.object(_gt, "repo_settings", return_value={"host": "http://127.0.0.1:11434", "model": "offline-test", "window": 4096}):
+            _offline_settings = _gt.write_settings(os.path.join(_offline_dir, "settings.json"))
+        with _patch_offline.dict(os.environ, {"GAIATREE_SETTINGS": _offline_settings}), _patch_offline.dict(SV._READY, {"t": 0, "v": None}), _patch_offline.object(SV, "claude_check", return_value={"installed": False, "version": None}), _patch_offline.object(SV.LLM, "_call", side_effect=OSError("offline readiness probe")) as _offline_calls:
+            SV.ready_status()
+        _offline_urls = [call.args[0] for call in _offline_calls.call_args_list]
+        check("13 offline readiness probes never use the configured model server", _offline_urls == ["http://127.0.0.1:0/api/tags"], _offline_urls)
+    finally:
+        shutil.rmtree(_offline_dir, ignore_errors=True)
+
 finally:
     cleanup()
     _gt.stop_dashboard(_PROC); _gt.cleanup_temps()

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 GaiaMP Holdings LLC
 # GaiaTree guard for Claude's passes: a PreToolUse hook. Stdlib only, knows no job.
 # usage (set by the dashboard in the pass's settings): python -I claude_hook.py <job folder> [build|tests]
 # Claude Code sends the tool call as JSON on stdin. The guard fails closed: a tool it does not know, input it cannot read, a path it cannot make sense of

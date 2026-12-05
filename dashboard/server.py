@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 GaiaMP Holdings LLC
 # GaiaTree dashboard server (version 2). Python standard library only. Knows no job: every job is a folder in the jobs directory.
 # usage: python server.py --jobs <jobs dir> [--port 8940]
 #   a job is a subfolder of the jobs dir that has a tree.json (plus tools.py, runs\ and history\)
@@ -325,13 +327,14 @@ def last_real(j):
                 best[e["card"]] = (key, {"in": l.get("in"), "out": l.get("out"), "seconds": l.get("seconds"), "run": rid, "t": e.get("t"), "window": l.get("window")})
     return {c: v[1] for c, v in best.items()}
 
-def card_report(T, b, T_tools, win, last):
+def card_report(T, b, T_tools, win, last, use=None):
+    """use: the settings in use; counts measured for another model show as estimates"""
     kind = R.card_kind(b)
     c = {"id": b["id"], "label": b["label"], "kind": kind}
     if kind in ("pick", "write"):
         c["model_call"] = True; c["written"] = A.is_written(b)
         if c["written"]:
-            rep = A.size_report(T, b)
+            rep = A.size_report(T, b, use)
             c.update(rep)
             c["system"] = A.system_text(T, b); c["user"] = A.user_text(T, b)
             c["percent"] = round(100.0 * rep["total"] / win, 1) if win else None
@@ -347,11 +350,11 @@ def card_report(T, b, T_tools, win, last):
 def api_cards(j):
     T = load_tree(j); s = R.load_settings(); win = int(s.get("window") or 0)
     tools = tool_list(j); names = {t["name"] for t in tools}; last = last_real(j)
-    mk = TK.marks(tests_dir(j), T, job_dir(j), names); cards = [card_report(T, b, names, win, last) for b in T["blocks"]]
+    mk = TK.marks(tests_dir(j), T, job_dir(j), names); cards = [card_report(T, b, names, win, last, s) for b in T["blocks"]]
     for c in cards:
         if (c.get("model_call") or c.get("kind") == "tool") and c.get("written"): c["tests"] = mk.get(c["id"]) or {"total": 0, "pass": 0, "ran": False}
         if c.get("kind") == "tool": c["samples"] = len(TK.card_samples(A.block_by(T, c["id"])))
-    return {"window": win, "model": s.get("model"), "tools": tools, "ready_steps": ST.catalog(), "last_values": last_values(j, T), "cards": cards}
+    return {"window": win, "loaded_window": LLM.loaded_window(s, timeout=1), "model": s.get("model"), "tools": tools, "ready_steps": ST.catalog(), "last_values": last_values(j, T), "cards": cards}
 
 def run_view(j, rid):
     meta = read_json(os.path.join(run_dir(j, rid), "meta.json"))
@@ -434,7 +437,7 @@ def api_log(j):
             used = (l.get("in") or 0) + (l.get("out") or 0); win = l.get("window") or 0
             rows.append({"t": e["t"], "run": rid, "card": e["label"] + (" (test)" if is_test else ""), "test": is_test, "card_id": e["card"], "estimate": (l.get("estimate") or {}).get("total"),
                          "in": l.get("in"), "out": l.get("out"), "seconds": l.get("seconds"), "window": win,
-                         "percent": round(100.0 * used / win, 1) if win else None})
+                         "percent": round(100.0 * used / win, 1) if win else None, "note": e.get("note")})
     rows += claude_rows(j)
     rows.sort(key=lambda r: (r["t"], r["run"]), reverse=True)
     return rows
@@ -638,7 +641,7 @@ def do_put_tree(j, T, who="internal", history=True):
         write_json_atomic(j.tree, T)
     return 200, {"saved": True, "history": hist, "placed": placed, "rev": T["rev"]}
 
-# ---------- measuring: count each fixed part with the model the way design\tests\run_card.py does
+# ---------- measuring: count each fixed part with the server's whole-chat counter where it has one, else with 1-token model calls the way design\tests\run_card.py does
 def model_count(cfg, system_text):
     return LLM.chat(cfg, [{"role": "system", "content": system_text}, {"role": "user", "content": "."}], 1, timeout=300)["in"]
 
@@ -657,21 +660,37 @@ def do_measure(j, b):
         MEASURING[j.id] = True
     try:
         try:
-            model_count(cfg, "."); base = model_count(cfg, ".")
             cache, overheads = {}, {}
-            for c in cards:
-                ps = A.parts(T, c)
-                for p in ps:
-                    if p["text"] not in cache: cache[p["text"]] = model_count(cfg, p["text"]) - base + 1
-                whole = model_count(cfg, A.system_text(T, c)) - 1
-                overheads[c["id"]] = whole - sum(cache[p["text"]] for p in ps)
+            if LLM.count(cfg, [{"role": "system", "content": "."}, {"role": "user", "content": "."}])["exact"]:   # count whole rendered chats; otherwise use measured model calls
+                how = "the model server's tokenizer"
+                for c in cards:
+                    ps = A.parts(T, c)
+                    for p in ps:
+                        if p["text"] not in cache:
+                            n = LLM.tokens(cfg, p["text"])
+                            if n is None: raise RuntimeError("the model server's token counter stopped answering")
+                            cache[p["text"]] = n
+                    whole = LLM.count(cfg, [{"role": "system", "content": A.system_text(T, c)}, {"role": "user", "content": ""}])   # the same count the engine's stop uses, so the two agree on the chat markers
+                    if not whole["exact"]: raise RuntimeError("the chat template's tokens could not be learned from the model server")
+                    overheads[c["id"]] = whole["tokens"] - sum(cache[p["text"]] for p in ps)
+            else:   # no token counter (Ollama): 1-token calls to the model, reading the server's prompt count
+                how = "1-token calls to the model"
+                model_count(cfg, "."); base = model_count(cfg, ".")
+                for c in cards:
+                    ps = A.parts(T, c)
+                    for p in ps:
+                        if p["text"] not in cache: cache[p["text"]] = model_count(cfg, p["text"]) - base + 1
+                    whole = model_count(cfg, A.system_text(T, c)) - 1
+                    overheads[c["id"]] = whole - sum(cache[p["text"]] for p in ps)
         except Exception as ex:
             return 502, {"error": "The model could not count (%s: %s)." % (type(ex).__name__, ex)}
         with LOCK:   # the same lock as every other tree write; the tree is read again here, so a save made while counting is kept
             if job_alive(j): return 409, {"error": "A run started while counting; try again when it stops."}
             T2 = load_tree(j)
-            counts = T2.setdefault("counts", {"parts": [], "overhead": {}})
-            counts["model"] = cfg["model"]
+            same = A.counts_for(T2, cfg) and ((T2.get("counts") or {}).get("how") or "1-token calls to the model") == how   # counts saved before "how" was kept were made by model calls
+            if not same: T2["counts"] = {"parts": [], "overhead": {}}   # counts made for another model, server or way are not mixed with these
+            counts = T2["counts"]
+            counts.update({"model": cfg["model"], "host": str(cfg.get("host") or "").rstrip("/"), "runtime": (cfg.get("runtime") or "ollama").lower(), "how": how})
             known = {p["text"]: p for p in counts.get("parts") or []}
             for text, tk in cache.items(): known[text] = {"text": text, "tokens": tk}
             counts["parts"] = list(known.values())
@@ -680,7 +699,7 @@ def do_measure(j, b):
             if code != 200: return code, r
         names = {t["name"] for t in tool_list(j)}; win = int(cfg.get("window") or 0); last = last_real(j)
         return 200, {"measured": [c["id"] for c in cards], "counts": T2["counts"],
-                     "cards": [card_report(T2, A.block_by(T2, c["id"]), names, win, last) for c in cards]}
+                     "cards": [card_report(T2, A.block_by(T2, c["id"]), names, win, last, cfg) for c in cards]}
     finally:
         MEASURING.pop(j.id, None)
 
@@ -881,7 +900,7 @@ def api_check(j):
     try: tools_text = open(os.path.join(j.tools, "tools.py"), encoding="utf-8").read()
     except Exception: tools_text = ""
     ran = {e.get("card") for rid in list_run_ids(j) for e in read_events(j, rid) if e.get("card")}
-    r = TU.check_tree(T, tools_text, win, int(bd.get("window") or win), ran, browser_sites=BR.browser_grant(job_meta(j).get("allow"))[0]["sites"])
+    r = TU.check_tree(T, tools_text, win, int(bd.get("window") or win), ran, browser_sites=BR.browser_grant(job_meta(j).get("allow"))[0]["sites"], use=s)
     r["not_run_yet"] = [b["id"] for b in T["blocks"] if R.card_kind(b) == "tool" and b["id"] not in ran]
     sp, sw = TK.sample_problems(T, job_dir(j), {t["name"] for t in tool_list(j)})
     r["problems"] += sp; r["warnings"] += sw

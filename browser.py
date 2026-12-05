@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 GaiaMP Holdings LLC
 # GaiaTree: reads a web page through a real browser window of its own, so a page that needs the user's own sign-in can be read. Standard library only. Knows no site.
 # The program starts (or finds) a Chromium browser (Microsoft Edge, then Google Chrome) with a profile folder of its own, so the user's everyday browser is never touched.
 # It talks to that browser over the Chrome DevTools Protocol on 127.0.0.1 only. It never clicks, never types, never submits a form and never downloads a file:
@@ -213,7 +215,7 @@ class WebSocket:
         lines = head.decode("latin-1").split("\r\n")
         if len(lines[0].split()) < 2 or lines[0].split()[1] != "101": raise BrowserError("the browser refused the connection (%s)" % lines[0][:80])
         hd = {l.split(":", 1)[0].strip().lower(): l.split(":", 1)[1].strip() for l in lines[1:] if ":" in l}
-        want = base64.b64encode(hashlib.sha1((key + GUID).encode("ascii")).digest()).decode("ascii")
+        want = base64.b64encode(hashlib.sha1((key + GUID).encode("ascii"), usedforsecurity=False).digest()).decode("ascii")
         if hd.get("sec-websocket-accept") != want: raise BrowserError("the browser's handshake answer was not the expected one")
     def _read(self, n, deadline):
         while len(self.buf) < n:

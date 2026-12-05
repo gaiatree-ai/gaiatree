@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 GaiaMP Holdings LLC
 # Tests for tool-step tests (samples, program-made smoke tests, the sandbox, judging, validity, routes, the page).
 # usage: python tests/test_tooltests.py
 # Run alone, it starts its own dashboard on a free port with a temp jobs folder (copied from tests/fixtures/jobs); run_all.py hands it one instead.
@@ -339,7 +341,7 @@ check("F A1 a relative path that climbs out of the sandbox in a path slot is ref
 r = run1("real", slots={"Notes file": "work/not_there.txt"}, expect={"status": "no_file"})
 check("F A1 a relative path that stays inside the sandbox is fine", r["outcome"] == "pass", r)
 SB1 = os.path.join(TMP, "sbx")
-e1 = R.slot_path_escapes({"a": "x/../../y", "b": "https://e.com/a/../b", "c": "sub/../ok.txt", "d": "plain words"}, SB1)
+e1 = R.slot_path_escapes({"a": "x/../../y", "b": "https://example.com/a/../b", "c": "sub/../ok.txt", "d": "plain words"}, SB1)
 check("F A1 slot_path_escapes: a .. part is checked in any slot; a web address with .. and a path that comes back in are fine", e1 == ["a"] and R.slot_path_escapes({"p": "q/../../z", "q": "name.csv"}, SB1, ["q"]) == ["p"], e1)
 # ======================================================== hardening pass E: tests that start from saved state (item 2) and the notes the test writer could not decide (item 1)
 TE = '''

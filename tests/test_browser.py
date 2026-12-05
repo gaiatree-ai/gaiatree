@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 GaiaMP Holdings LLC
 # Tests for the browser step (browser.py, the grant allow.browser, the ready-made step @browser_read).
 # usage: python tests/test_browser.py
 # Part A always runs: address and site rules, the WebSocket code against a server in this script, the grant, the card check, the sandbox, a dashboard with a browser that is not there, the hook.
@@ -24,7 +26,7 @@ for u in ("http://example.org", "https://sub.example.org:8443/p?q=1#f", "HTTP://
 check("A1 the host is lower case and has no trailing dot", BR.check_url("HTTP://Example.ORG./x")[0] == "example.org")
 for u in ("file:///C:/x.txt", "javascript:alert(1)", "data:text/html,hi", "chrome://settings", "about:blank", "\\\\server\\share\\a", "//host/x", "ftp://example.org/a", "view-source:http://example.org",
           "http://user@example.org/", "http://user:pw@example.org/", "http://[::1]/", "http://2130706433/", "http://0x7f.0.0.1/", "http://127.1/", "http://192.168.0.1/", "http://10.0.0.1:80/", "http:///x",
-          "http://a b.org/", "http://example.org/a b", "http://exa%6dple.org/", "http://example.org\\@evil.test/", "", "   ", None, 5, "http://example.org:99999/", "http://example.org:abc/", "\\\\?\\C:\\x", "\\\\.\\COM1"):
+          "http://a b.example.org/", "http://example.org/a b", "http://exa%6dple.org/", "http://example.org\\@evil.test/", "", "   ", None, 5, "http://example.org:99999/", "http://example.org:abc/", "\\\\?\\C:\\x", "\\\\.\\COM1"):
     h, why = BR.check_url(u); check("A1 %r is refused before the browser is touched" % (u,), h is None and why, (h, why))
 
 # ======================================================== A2. site grants
@@ -76,7 +78,7 @@ check("A3 ...and 'none' when no site is granted", "browser: none (no site is gra
 # ======================================================== A4. cleaning, cutting, links
 check("A4 control characters are taken out of page text and blank runs shrink", BR.clean_text("a\x00b\x07c\r\n\n\n\n\nd\te\x85f\u00a0g  ") == "abc\n\nd ef g", repr(BR.clean_text("a\x00b\x07c\r\n\n\n\n\nd\te\x85f\u00a0g  ")))
 check("A4 text is cut to the cap at a line end", BR.cut_text("one\ntwo\nthree", 9) == "one\ntwo" and BR.cut_text("abcdef", 4) == "abcd" and BR.cut_text("short", 99) == "short")
-raw = [["Alpha | one", "https://a.example.org/x"], ["Dup", "https://a.example.org/x"], ["", "https://b.example.org/y?q=1"], ["js", "javascript:alert(1)"], ["mail", "mailto:a@b.org"], ["other", "https://other.test/z"], ["File", "file:///c:/x"], ["Beta", "https://a.example.org/beta"]]
+raw = [["Alpha | one", "https://a.example.org/x"], ["Dup", "https://a.example.org/x"], ["", "https://b.example.org/y?q=1"], ["js", "javascript:alert(1)"], ["mail", "mailto:a@example.org"], ["other", "https://other.test/z"], ["File", "file:///c:/x"], ["Beta", "https://a.example.org/beta"]]
 ls = BR.pick_links(raw, "", 10, ["example.org"]); check("A4 links: only http(s) on granted sites, each once, a pipe in the text is replaced, empty text is named", [l["href"] for l in ls] == ["https://a.example.org/x", "https://b.example.org/y?q=1", "https://a.example.org/beta"] and ls[0]["text"] == "Alpha / one" and ls[1]["text"] == "(no text)", ls)
 check("A4 links: link_contains and max_links", [l["href"] for l in BR.pick_links(raw, "BETA", 10, ["example.org"])] == ["https://a.example.org/beta"] and len(BR.pick_links(raw, "", 1, ["example.org"])) == 1 and BR.pick_links(raw, "", 0, ["example.org"]) == [])
 
@@ -108,7 +110,7 @@ def ws_server(bad_accept=False):
             while b"\r\n\r\n" not in buf: buf.extend(conn.recv(4096))
             head, _, rest = bytes(buf).partition(b"\r\n\r\n"); buf = bytearray(rest); info["req"] = head.decode("latin-1")
             key = re.search(r"Sec-WebSocket-Key:\s*(\S+)", info["req"], re.I).group(1)
-            acc = base64.b64encode(hashlib.sha1((key + GUID).encode()).digest()).decode() if not bad_accept else "AAAA"
+            acc = base64.b64encode(hashlib.sha1((key + GUID).encode(), usedforsecurity=False).digest()).decode() if not bad_accept else "AAAA"
             conn.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n" % acc).encode())
             if bad_accept: time.sleep(0.5); return
             conn.sendall(srv_frame(1, b"hello"))
@@ -397,7 +399,7 @@ else:
             p = self.path; HITS.append(p); port2 = self.server.server_address[1]
             if p == "/text":
                 return self.send(200, "<html><head><title>Plain page</title></head><body><h1>Heading one</h1><p>First paragraph.</p><p>Second paragraph.</p>"
-                                      "<a href='/a'>Alpha | one</a> <a href='/a'>Alpha again</a> <a href='/b?x=1'>Beta</a> <a href='javascript:alert(1)'>js</a> <a href='mailto:x@y.org'>mail</a> "
+                                      "<a href='/a'>Alpha | one</a> <a href='/a'>Alpha again</a> <a href='/b?x=1'>Beta</a> <a href='javascript:alert(1)'>js</a> <a href='mailto:x@example.org'>mail</a> "
                                       "<a href='http://localhost:%d/c'>Elsewhere</a> <a href='file:///c:/x'>file</a></body></html>" % port2)
             if p == "/slow2": time.sleep(2); return self.send(200, "<html><title>Slow</title><body>slow page done</body></html>")
             if p == "/slow8": time.sleep(8); return self.send(200, "<html><title>Slower</title><body>too late</body></html>")
@@ -581,7 +583,7 @@ else:
 # ======================================================== C. nothing left behind
 pyc = [dp for dp, dn, fn in os.walk(POC) if "__pycache__" in dn and os.path.basename(dp) != "tests"]
 check("C no __pycache__ was made in the program folder", not pyc, pyc)
-print("\n%d checks, %d passed, %d failed, %d skipped" % (len(RES) + len(SKIPPED), sum(1 for r in RES if r[1]), sum(1 for r in RES if not r[1]), len(SKIPPED)))
+print("\n%d checks, %d passed, %d failed, %d skipped" % (len(RES), sum(1 for r in RES if r[1]), sum(1 for r in RES if not r[1]), len(SKIPPED)))
 for r in RES:
     if not r[1]: print("  FAILED:", r[0])
 _gt.cleanup_temps()

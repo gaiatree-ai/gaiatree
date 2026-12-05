@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 GaiaMP Holdings LLC
 # GaiaTree setup for Windows. Checks this computer, picks a local model, writes settings.json and starts the dashboard.
 # Run from the GaiaTree folder:  powershell -ExecutionPolicy Bypass -File install.ps1
 # What it does: it checks Python, Claude Code, your memory and graphics card and the local model server; it asks before it pulls a model (ollama pull);
@@ -8,6 +10,9 @@ param(
   [string]$Runtime = "",      # "lemonade" or "ollama"; empty = use the one that is running (Lemonade first)
   [string]$Model = "",        # empty = pick by this computer's memory
   [string]$ModelHost = "",    # the model server's address, for example http://192.168.1.20:11434; empty = look on this computer
+  [string]$Python = "",       # the full path of the Python to use (3.10 or newer); empty = look for one
+  [double]$MemoryGb = 0,      # this computer's memory in GB, used only when Windows will not tell (a restricted account); empty = read it
+  [double]$VideoMemoryGb = 0, # the graphics card's memory in GB, used only when it cannot be read; empty = read it
   [switch]$NoStart
 )
 $ErrorActionPreference = "Stop"
@@ -29,6 +34,7 @@ $cands = @(
   @{ exe = "py"; pre = @("-3") },
   @{ exe = "python3"; pre = @() }
 )
+if ($Python) { $cands = @(@{ exe = $Python; pre = @() }) }   # -Python given: only that one is tried, so a wrong path is named and not quietly replaced
 foreach ($c in $cands) {
   if ($py) { break }
   if (-not (Get-Command $c.exe -ErrorAction SilentlyContinue)) { continue }
@@ -42,7 +48,9 @@ foreach ($c in $cands) {
     if ([int]$parts[0] -eq 3 -and [int]$parts[1] -ge 10 -and (Test-Path $exe)) { $py = $exe; $pyVer = $v }
   } catch { }
 }
-if ($py) { Good "Python $pyVer ($py)" } else { Miss "Python 3.10 or newer that really runs: https://www.python.org/downloads/"; $ok = $false }
+if ($py) { Good "Python $pyVer ($py)" }
+elseif ($Python) { Miss "the Python you gave with -Python ($Python) did not run, or is older than 3.10. Check the path, or leave -Python out to let setup look for one."; $ok = $false }
+else { Miss "Python 3.10 or newer that really runs: https://www.python.org/downloads/"; $ok = $false }
 
 # Claude Code (your own sign-in; used only when you build or fix a job)
 $canBuild = $false
@@ -52,21 +60,30 @@ if ($cl) {
   try { $st = (& claude auth status 2>$null) | Out-String | ConvertFrom-Json; if ($st.loggedIn) { $canBuild = $true; Good "Claude Code is signed in" } else { Miss "sign in to Claude Code (run: claude), which building and fixing a job needs" } } catch { Miss "could not tell whether Claude Code is signed in (run: claude auth status)" }
 } else { Miss "Claude Code, for the build step: https://claude.com/claude-code  (running a finished job does not need it)" }
 
-# Memory and graphics card
-$ramGb = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
-$vramGb = 0; $gpuName = ""
+# Memory and graphics card. A restricted Windows account can refuse these queries: that never stops setup. The numbers given with -MemoryGb and -VideoMemoryGb are used then, else the pick below assumes the middle model.
+$ramGb = 0; $vramGb = 0; $gpuName = ""; $hwNote = ""
+try { $ramGb = [math]::Round((Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1GB) } catch { $hwNote = "this computer's memory could not be read (" + $_.Exception.Message.Trim() + ")" }
 $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
 if ($smi) {
-  foreach ($line in (& nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits)) {
-    $f = $line.Split(","); $gb = [math]::Round([int]$f[1].Trim() / 1024, 1)
-    if ($gb -gt $vramGb) { $vramGb = $gb; $gpuName = $f[0].Trim() }
-  }
+  try {
+    foreach ($line in (& nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits)) {
+      $f = $line.Split(","); $gb = [math]::Round([int]$f[1].Trim() / 1024, 1)
+      if ($gb -gt $vramGb) { $vramGb = $gb; $gpuName = $f[0].Trim() }
+    }
+  } catch { }
 }
 if (-not $gpuName) {
-  $vc = Get-CimInstance Win32_VideoController | Sort-Object AdapterRAM -Descending | Select-Object -First 1
-  if ($vc) { $gpuName = $vc.Name }   # Windows under-reports memory above 4 GB here, so it is not used for the pick
+  try {
+    $vc = Get-CimInstance Win32_VideoController -ErrorAction Stop | Sort-Object AdapterRAM -Descending | Select-Object -First 1
+    if ($vc) { $gpuName = $vc.Name }   # Windows under-reports memory above 4 GB here, so it is not used for the pick
+  } catch { }
 }
-if ($vramGb -gt 0) { Good "$ramGb GB of memory, $gpuName with $vramGb GB" } else { Good "$ramGb GB of memory, graphics card: $gpuName (its memory could not be read; the pick below assumes processor and memory only)" }
+if ($MemoryGb -gt 0) { $ramGb = [math]::Round($MemoryGb) }
+if ($VideoMemoryGb -gt 0) { $vramGb = $VideoMemoryGb }
+$hwKnown = ($ramGb -gt 0)
+if (-not $hwKnown) { Miss ("the hardware could not be read: " + $hwNote + ". Setup goes on and picks the middle-sized model (4b). To choose for your card, run this again with -MemoryGb <GB of memory> and -VideoMemoryGb <GB on the graphics card>, or with -Model <a model you have>.") }
+elseif ($vramGb -gt 0) { Good "$ramGb GB of memory, $gpuName with $vramGb GB" }
+else { Good "$ramGb GB of memory, graphics card: $gpuName (its memory could not be read; the pick below assumes processor and memory only)" }
 
 Say ""
 Say "2. Local model server"
@@ -97,7 +114,7 @@ Say "3. Model"
 # A rough pick: the 9B on a graphics card with 8 GB or more, the 4B on a smaller card or on processor and memory only. It is a starting point, not a measurement of fit.
 $size = "4b"
 if ($vramGb -ge 7.5) { $size = "9b" }
-if ($vramGb -lt 3.5 -and $ramGb -lt 12) { $size = "2b" }
+if ($hwKnown -and $vramGb -lt 3.5 -and $ramGb -lt 12) { $size = "2b" }   # with the hardware unknown the 4b stays
 $new = [ordered]@{}
 if ($Runtime -eq "ollama") {
   $host2 = $ollamaUrl
@@ -153,7 +170,7 @@ Good "settings.json written ($($settings.runtime), $($settings.model); limits pe
 # launch.json: the exact interpreter and port, so a restart does the same as this run (start.cmd calls start.ps1, which reads this file)
 $jobs = Join-Path $here "jobs"
 if (-not (Test-Path $jobs)) { New-Item -ItemType Directory -Path $jobs | Out-Null }
-$launch = [ordered]@{ python = $py; port = $Port; host = $settings.host }
+$launch = [ordered]@{ python = $py; port = $Port }
 [System.IO.File]::WriteAllText((Join-Path $here "launch.json"), ($launch | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
 $oldCmd = Join-Path $here "launch.cmd"; if (Test-Path $oldCmd) { Remove-Item $oldCmd -Force }   # an earlier setup wrote this; start.ps1 replaced it
 Good "launch.json written (python: $py, port: $Port); start.cmd runs start.ps1, which uses it"

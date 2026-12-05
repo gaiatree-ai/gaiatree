@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 GaiaMP Holdings LLC
 // Checks of the page's parts for a write card that fills fields ("LLM fills") and for a write card with lines (taken from index.html, run on a plain stand-in for the page).
 // usage: node page_check_l.js <index.html>   prints a JSON list of [name, ok, detail]
 const fs = require("fs"), vm = require("vm");

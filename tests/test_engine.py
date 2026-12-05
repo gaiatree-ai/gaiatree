@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 GaiaMP Holdings LLC
 # Tests for the engine (runner.py, assemble.py, phone.py). Plain Python, no framework: python tests/test_engine.py
 # Throwaway jobs are made in a temp folder and removed at the end. The regression part makes real calls to the local model server
 # named in settings.json; without one it is skipped. Everything else talks to a small fake model server started here.
@@ -113,7 +115,7 @@ def act_run(slots): _bump("run.txt"); return "ok", {"n": "1"}
 def act_job(slots): _bump("job.txt"); return "ok", {"n": "1"}
 def spin(slots): return "ok", {}
 '''
-tree2 = {"title": "t", "start": "a", "blocks": [tool("a", "act_run", [W("b", "ok")], once="run"), tool("b", "act_job", [W("g", "ok"), W("g", "done_by_user"), W("@ask", "anything else")], once="job"),
+tree2 = {"title": "t", "start": "a", "blocks": [tool("a", "act_run", [W("b", "ok"), W("@ask", "anything else")], once="run"), tool("b", "act_job", [W("g", "ok"), W("g", "done_by_user"), W("@ask", "anything else")], once="job"),
          gate("g", [dict(W("a"), answer="again"), dict(W("@end"), answer="end")])]}
 d = mkjob("t_once", tree2, tools_c)
 run(d, "r1"); run(d, "r1", "--answer", "again", "--gate-occurrence", "3")
@@ -143,7 +145,7 @@ run(d, "r2"); g = state(d, "r2")["gate"]
 rc, out = run(d, "r2", "--answer", "not done", "--gate-occurrence", str(g["occurrence"]))
 check("2 answering 'not done' runs the tool", cnt("job.txt") == 2 and state(d, "r2")["at"] == "g", out)
 # step limit
-tree_loop = {"title": "t", "start": "a", "blocks": [tool("a", "spin", [W("b", "ok")]), tool("b", "spin", [W("a", "ok")])]}
+tree_loop = {"title": "t", "start": "a", "blocks": [tool("a", "spin", [W("b", "ok")]), tool("b", "spin", [W("a", "ok"), W("@end", "done")])]}   # a loop that has a way out (spin never takes it): only the step limit stops it
 d = mkjob("t_loop", tree_loop, tools_c)
 rc, out = run(d, "r1", sett=settings("lim", max_steps=12))
 st = state(d, "r1"); last = events(d, "r1")[-1]
@@ -287,10 +289,10 @@ check("5 no temp files left after a run", not leftovers, leftovers)
 open(os.path.join(d, "runs", "r1", "state.json"), "w").write('{"at": "g1", "given": {')   # a truncated state
 rc, out = run(d, "r1", "--answer", "yes", "--gate-occurrence", "2")
 check("5 a corrupt state file ends the run with a recorded stop, not silence", rc == 1 and events(d, "r1")[-1]["kind"] == "stop" and "error" in str(events(d, "r1")[-1]["note"]), out)
-d = mkjob("t_atomic2", {"title": "t", "start": "a", "blocks": [tool("a", "f", [W("@end", "ok")])]}, "def f(slots):\n    raise RuntimeError('boom')\n")
+d = mkjob("t_atomic2", {"title": "t", "start": "a", "blocks": [tool("a", "f", [W("@end", "ok")])]}, "def f(slots):\n    raise RuntimeError('boom')\n    return 'ok', {}\n")
 rc, out = run(d, "r1")
 check("5 a tool that raises ends with a recorded terminal state", rc == 0 and state(d, "r1")["at"] == "@ask" and events(d, "r1")[-1]["kind"] == "stop" and "boom" in str(events(d, "r1")[-1]["note"]), out)
-d = mkjob("t_atomic3", {"title": "t", "start": "a", "blocks": [tool("a", "f", [W("@end", "ok")])]}, "def f(slots): return 'ok'\n")
+d = mkjob("t_atomic3", {"title": "t", "start": "a", "blocks": [tool("a", "f", [W("@end", "ok")])]}, "def f(slots): return 'ok', {}, 1\n")   # three values: not the shape (status, values), and the job check can still read its status
 rc, out = run(d, "r1")
 check("5 a tool that returns the wrong shape is a tool failure, not a crash", "must return (status, values)" in str(events(d, "r1")[-1]["note"]), out)
 d = mkjob("t_badtree", {"title": "t", "start": "a", "blocks": []}, None)
@@ -438,7 +440,7 @@ def runwrite(slots): open(os.path.join(HERE, "runs", slots["Run"], "ledger.jsonl
 def revwrite(slots): open(os.path.join(HERE, "runs", slots["Run"], "rev", "tools.py"), "a").write("x"); return "ok", {}
 def ctlwrite(slots): os.makedirs(os.path.join(HERE, slots["Work folder"]), exist_ok=True); open(os.path.join(HERE, slots["Work folder"], "f.txt"), "w").write("x"); return "ok", {}
 def partial(slots): _w("p.txt"); open(OUT, "w").write("x"); return "ok", {}
-def partial2(slots): _w("p.txt"); raise ValueError("late failure")
+def partial2(slots): _w("p.txt"); raise ValueError("late failure"); return "ok", {}
 def slow_once(slots): time.sleep(1.5); _w("s.txt"); return "ok", {"n": "1"}
 def echo(slots): return "ok", {"Got": slots.get("Your yes", "(none)"), "Req": slots.get("Msg", "(none)")}
 def after(slots): return "ok", {}
@@ -485,7 +487,7 @@ d_blocked("runwrite", "tried to write outside the work folder", slots=rid_slot)
 d_blocked("revwrite", "tried to write outside the work folder", slots=rid_slot)
 for wf in (".claude", "tests", "rev", "ledger.jsonl", "samples", "job.json"):
     d, rc, out, ev, st = d_case("ctlwrite", slots=[{"name": "Work folder", "who": "fixed", "value": wf}], name=wf.replace(".", "_"))
-    check("9 A1 a Work folder named %s is not a work folder (the write is blocked)" % wf, "blocked: tried to write outside" in " ".join(str(e.get("note")) for e in ev) and not os.path.exists(os.path.join(d, wf, "f.txt")), [e.get("note") for e in ev])
+    check("9 A1 a Work folder named %s is not a work folder (the job check stops the card before it writes)" % wf, "keeps for itself" in " ".join(str(e.get("note")) for e in ev) and not os.path.exists(os.path.join(d, wf, "f.txt")), [e.get("note") for e in ev])
 d, rc, out, ev, st = d_case("ctlwrite", slots=[{"name": "Work folder", "who": "fixed", "value": "outbox"}], name="ok")
 check("9 A1 an ordinary Work folder still works", st["at"] == "@end" and os.path.exists(os.path.join(d, "outbox", "f.txt")), out)
 check("9 A1 the engine still writes its own records (state, events, rev) while the run folder is closed to tools (changed on purpose, F B: the check can fail now; the ledger is checked with the one-time steps below)", all(os.path.exists(os.path.join(d, "runs", "r1", n)) for n in ("state.json", "events.jsonl", os.path.join("rev", "rev.json"))), os.listdir(os.path.join(d, "runs", "r1")))
@@ -494,7 +496,7 @@ _s.path.insert(0, POC)
 spec = importlib.util.spec_from_file_location("runner_mod", RUNNER); RM = importlib.util.module_from_spec(spec); spec.loader.exec_module(RM)
 check("9 A1 work_folder_problem names control files and folders in any part of the path", all(RM.work_folder_problem(x) for x in (".claude", "a/rev", "x\\Tests", "ledger.jsonl", "a/b/tools.py")) and not RM.work_folder_problem("files/out"))
 check("9 A1 slot_path_escapes: an absolute path outside the sandbox is caught, inside is fine", RM.slot_path_escapes({"a": "C:/Projects/x/f.csv", "b": "hi"}, os.path.join(ROOT, "sb")) == ["a"] and RM.slot_path_escapes({"a": os.path.join(ROOT, "sb", "work", "f.csv")}, os.path.join(ROOT, "sb")) == [])
-check("9 A1 slot_path_escapes: a web address is not a disk path; a drive path or a file address beside it still is", RM.slot_path_escapes({"link": "https://boards.example.com/acme/jobs/123", "note": "apply at https://e.com/a/b.html today"}, os.path.join(ROOT, "sb")) == [] and RM.slot_path_escapes({"a": "see https://e.com/a then C:/Users/x/f.csv", "b": "file:///C:/Users/x/f.csv"}, os.path.join(ROOT, "sb")) == ["a", "b"])
+check("9 A1 slot_path_escapes: a web address is not a disk path; a drive path or a file address beside it still is", RM.slot_path_escapes({"link": "https://boards.example.com/acme/jobs/123", "note": "apply at https://example.com/a/b.html today"}, os.path.join(ROOT, "sb")) == [] and RM.slot_path_escapes({"a": "see https://example.com/a then C:/Users/x/f.csv", "b": "file:///C:/Users/x/f.csv"}, os.path.join(ROOT, "sb")) == ["a", "b"])
 
 # ---- A2: one-time steps
 def once_tree(fn, once="run"):
@@ -621,7 +623,7 @@ check("10 a retry that would no longer fit is not sent either: one call, then th
 del ANSWERS[:]
 neg = wcard("word " * 4000); neg["blocks"][0]["answerRoom"] = -2000
 d = mkjob("win_neg", neg); n0 = len(REQS); rc, out = run(d, "r1"); st = state(d, "r1")
-check("10 an answer room below 1 does not get a card past the stop: no call, and the stop says why", len(REQS) == n0 and rc == 1 and "answer room of -2000" in (st.get("why") or "") and "Nothing was sent" in (st.get("why") or ""), (len(REQS) - n0, st.get("why")))
+check("10 an answer room below 1 does not get a card past the stop: no call, and the stop says why", len(REQS) == n0 and rc == 1 and "answer room of -2000" in (st.get("why") or "") and "no model call" in (st.get("why") or ""), (len(REQS) - n0, st.get("why")))
 d = mkjob("win_over", wcard("a few facts")); n0 = len(REQS); ANSWERS.append("fine"); COUNTS.append((5000, 7))
 rc, out = run(d, "r1"); st = state(d, "r1"); ev = events(d, "r1")
 check("10 a run stops when the model server counts more tokens than the window, and says both numbers", rc == 1 and st["at"] == "@ask" and "counted 5007 tokens" in st["why"] and "5000 in, 7 out" in st["why"] and "more than the window of 4096" in st["why"], st.get("why"))
@@ -642,6 +644,115 @@ except _Stop: pass
 LLM_T._call = _real_call; b = _grab.body
 check("10 settings request adds fields but never replaces the answer room, the model or the messages", b.get("max_tokens") == 33 and b.get("model") == "m" and b.get("messages") == [{"role": "user", "content": "x"}] and b.get("ctx_size") == 4096, b)
 
+# =====================================================================  11  exact counts, the loaded window, refusals from the server
+# A second fake server that speaks both ways (Ollama and OpenAI-style) and, when told, has a token counter: one token per word, and 5 tokens of chat
+# template per message. So the exact count of a chat is its words plus 5 a message, and a word of many letters is one token (dense) while "a " is one too (sparse).
+X = {"tok": True, "health": None, "ps": None, "refuse": None, "finish": "stop", "hits": {}, "chats": [], "answers": [], "tmpl": True, "tok_deny": ()}   # tok_deny: models the tokenizer answers 404 for; tmpl: the server also lays the whole chat out itself (/apply-template, 5 template words a message), as llama-server does
+def _words(t): return len((t or "").split())
+LEMON = {"error": {"code": "context_length_exceeded", "details": {"backend": "llama-server", "response": {"error": {"code": 400, "message": "request (6016 tokens) exceeds the available context size (4096 tokens), try increasing it", "n_ctx": 4096, "n_prompt_tokens": 6016, "type": "exceed_context_size_error"}}}, "message": "request (6016 tokens) exceeds the available context size (4096 tokens), try increasing it", "status_code": 400, "type": "invalid_request_error"}}
+LLAMA = {"error": {"code": 400, "message": "request (5000 tokens) exceeds the available context size (4096 tokens), try increasing it", "n_ctx": 4096, "n_prompt_tokens": 5000, "type": "exceed_context_size_error"}}
+OLLAMA_REF = {"error": "request (3032 tokens) exceeds the available context size (2048 tokens), try increasing it"}
+class HX(http.server.BaseHTTPRequestHandler):
+    def _send(self, code, obj):
+        d = json.dumps(obj).encode(); self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
+    def do_GET(self):
+        X["hits"][self.path] = X["hits"].get(self.path, 0) + 1
+        if self.path in ("/v1/health", "/api/v1/health") and X["health"] is not None: return self._send(200, X["health"])
+        if self.path == "/api/ps" and X["ps"] is not None: return self._send(200, X["ps"])
+        self._send(404, {"error": "not found"})
+    def do_POST(self):
+        b = json.loads(self.rfile.read(int(self.headers["Content-Length"]))); X["hits"][self.path] = X["hits"].get(self.path, 0) + 1
+        if self.path in ("/v1/tokenize", "/api/v1/tokenize"):
+            return self._send(200, {"tokens": [7] * _words(b.get("content"))}) if X["tok"] and b.get("model") not in X["tok_deny"] else self._send(404, {"error": "not found"})
+        if self.path == "/apply-template":
+            return self._send(200, {"prompt": " ".join("t t t t t " + (m.get("content") or "") for m in b["messages"])}) if X["tmpl"] else self._send(404, {"error": "not found"})
+        if self.path not in ("/v1/chat/completions", "/api/chat"): return self._send(404, {"error": "not found"})
+        X["chats"].append(dict(b, _path=self.path))
+        if X["refuse"]: return self._send(400, {"lemonade": LEMON, "llama": LLAMA, "ollama": OLLAMA_REF}[X["refuse"]])
+        n_in = sum(_words(m.get("content")) + 5 for m in b["messages"]); out = X["answers"].pop(0) if X["answers"] else "fine"
+        if self.path == "/api/chat": return self._send(200, {"message": {"content": out}, "prompt_eval_count": n_in, "eval_count": 2, "done_reason": X["finish"]})
+        self._send(200, {"choices": [{"message": {"content": out}, "finish_reason": X["finish"]}], "usage": {"prompt_tokens": n_in, "completion_tokens": 2}})
+    def log_message(self, *a): pass
+srvx = socketserver.TCPServer(("127.0.0.1", 0), HX); XHOST = "http://127.0.0.1:%d" % srvx.server_address[1]
+threading.Thread(target=srvx.serve_forever, daemon=True).start()
+def xreset(**kw):
+    X.update({"tok": True, "health": None, "ps": None, "refuse": None, "finish": "stop", "hits": {}, "chats": [], "answers": [], "tmpl": True, "tok_deny": ()}); X.update(kw)
+S_LEM = settings("x_openai", runtime="openai", host=XHOST, model="m1")
+def real_chats(): return [c for c in X["chats"] if not all(m.get("content") == "." for m in c["messages"])]   # leaves out the one-character calls that learn the template
+
+xreset(); d = mkjob("x_dense", wcard("abcdefghij " * 1800))   # a server that lays the whole chat out itself (/apply-template) and has a tokenizer: the count is exact   # 19,800 characters, 1,800 tokens: the estimate (about 4,950) stops it, the exact count does not
+rc, out = run(d, "r1", sett=S_LEM); st = state(d, "r1"); ev = events(d, "r1"); le = [e for e in ev if e.get("llm")]
+check("11 an exact count sends a card the estimate would have stopped (dense text, few tokens)", rc == 0 and st["at"] == "@end" and len(real_chats()) == 1, (out[-500:], st.get("why")))
+check("11 the call's record holds the count before sending, that it was exact, how it was counted, and the count equals what the server reported", le and le[-1]["llm"]["count"] == le[-1]["llm"]["in"] and le[-1]["llm"]["count_exact"] is True and "tokenizer" in le[-1]["llm"]["count_how"] and le[-1]["llm"]["stop"] == "stop", le[-1]["llm"] if le else out[-400:])
+check("11 a server that lays the chat out itself needs no template call: only the real call is made", len(X["chats"]) == 1 and X["hits"].get("/apply-template", 0) >= 1, (len(X["chats"]), X["hits"]))
+xreset(tmpl=False); d = mkjob("x_tokonly", wcard("a few facts"))   # a tokenizer but no /apply-template: tokenized messages plus learned template tokens, an estimate
+rc, out = run(d, "r1", sett=S_LEM); st = state(d, "r1"); le = [e for e in events(d, "r1") if e.get("llm")]
+check("11 on a tokenizer-only server the template's tokens are learned once with one-character messages (one extra 1-token call)", rc == 0 and len(X["chats"]) == 2 and X["chats"][0]["max_tokens"] == 1 and all(m["content"] == "." for m in X["chats"][0]["messages"]), [c["messages"] for c in X["chats"]])
+check("11 on a tokenizer-only server the count is labeled an estimate, with the learned template tokens in its words", le and le[-1]["llm"]["count_exact"] is False and le[-1]["llm"]["count_how"].startswith("estimate: tokenized messages plus") and "learned template tokens" in le[-1]["llm"]["count_how"], le[-1]["llm"] if le else out[-300:])
+xreset(); d = mkjob("x_sparse", wcard("a " * 4500))   # 9,000 characters, 4,500 tokens: the estimate (about 2,250) would send it, the exact count (whole chat laid out by the server) stops it
+rc, out = run(d, "r1", sett=S_LEM); st = state(d, "r1")
+check("11 an exact count stops a card the estimate would have sent, before any real call", rc == 1 and not real_chats() and "too big for the window: exactly" in (st.get("why") or "") and "counted by the model server's tokenizer" in (st.get("why") or "") and "Nothing was sent" in (st.get("why") or ""), (st.get("why"), len(real_chats())))
+xreset(tmpl=False); d = mkjob("x_sparse_t", wcard("a " * 4500))   # the same card on a tokenizer-only server: stopped as well, but the words say estimate, not exactly
+rc, out = run(d, "r1", sett=S_LEM); st = state(d, "r1")
+check("11 on a tokenizer-only server a card that is too big is stopped before any real call, and the stop says it is an estimate", rc == 1 and not real_chats() and "too big for the window: about" in (st.get("why") or "") and "an estimate" in (st.get("why") or "") and "exactly" not in (st.get("why") or ""), st.get("why"))
+xreset(tok=False); d = mkjob("x_notok", {"title": "t", "start": "w", "blocks": [dict(wcard("a few facts")["blocks"][0], next=[W("w2")]), dict(wcard("more facts")["blocks"][0], id="w2", label="Write again")]})
+rc, out = run(d, "r1", sett=S_LEM); st = state(d, "r1"); ev = events(d, "r1"); le = [e for e in ev if e.get("llm")]
+check("11 a server without a token counter is asked once per address, not on every card, and no template call is made", rc == 0 and st["at"] == "@end" and X["hits"].get("/v1/tokenize") == 1 and X["hits"].get("/api/v1/tokenize") == 1 and X["hits"].get("/tokenize") == 1 and len(X["chats"]) == 2, (X["hits"], len(X["chats"]), out[-300:]))
+check("11 without a counter the estimate is used and labeled so", len(le) == 2 and all(e["llm"]["count_exact"] is False and e["llm"]["count_how"].startswith("estimate") for e in le), [e["llm"].get("count_how") for e in le])
+d = mkjob("x_notok_big", wcard("word " * 4000)); xreset(tok=False)
+rc, out = run(d, "r1", sett=S_LEM); st = state(d, "r1")
+check("11 without a counter the estimate still stops a card that is too big, and says it is an estimate", rc == 1 and "too big for the window: about" in (st.get("why") or "") and "an estimate" in (st.get("why") or "") and not X["chats"], st.get("why"))
+# the loaded window
+xreset(health={"all_models_loaded": [{"model_name": "m1", "recipe_options": {"ctx_size": 2048}}]})
+d = mkjob("x_win2", {"title": "t", "start": "w", "blocks": [dict(wcard("a few facts")["blocks"][0], next=[W("w2")]), dict(wcard("more facts")["blocks"][0], id="w2", label="Write again")]})
+rc, out = run(d, "r1", sett=S_LEM); st = state(d, "r1"); ev = events(d, "r1"); le = [e for e in ev if e.get("llm")]
+notes = [l for l in st["log"] if "loaded with a window of 2048" in l]
+check("11 a loaded window smaller than settings is said once in the run's log with both numbers", rc == 0 and len(notes) == 1 and "4096" in notes[0] and "held to 2048" in notes[0], st["log"])
+check("11 the calls record the window they were held to (2048) beside the settings (4096)", len(le) == 2 and all(e["llm"]["window"] == 2048 and e["llm"]["window_settings"] == 4096 and e["llm"]["window_loaded"] == 2048 for e in le), [e["llm"].get("window") for e in le])
+xreset(health={"all_models_loaded": [{"model_name": "m1", "recipe_options": {"ctx_size": 2048}}]}); d = mkjob("x_win_big", wcard("a " * 2500))   # 2,500 tokens: fits 4,096, not 2,048
+rc, out = run(d, "r1", sett=S_LEM); st = state(d, "r1")
+check("11 the smaller loaded window wins: a card that fits the setting but not the loaded window is stopped, saying both", rc == 1 and not real_chats() and "the window is 2048" in (st.get("why") or "") and "loaded with 2048" in (st.get("why") or "") and "4096" in (st.get("why") or ""), st.get("why"))
+import llm as LLM_X
+check("11 loaded_window reads Lemonade's health list for the model in settings, and Ollama's list of loaded models (with :latest)", LLM_X.loaded_window({"runtime": "openai", "host": XHOST, "model": "m1"}) == 2048 and LLM_X.loaded_window({"runtime": "openai", "host": XHOST, "model": "other"}) is None, "")
+X["ps"] = {"models": [{"name": "m2:latest", "model": "m2:latest", "context_length": 3000}]}
+check("11 loaded_window on Ollama: /api/ps context_length; None when the server is not there, never an error", LLM_X.loaded_window({"host": XHOST, "model": "m2"}) == 3000 and LLM_X.loaded_window({"host": "http://127.0.0.1:1", "model": "m2"}) is None, "")
+# Ollama: truncate false, and settings cannot take it away
+xreset(); d = mkjob("x_trunc", wcard("a few facts"))
+rc, out = run(d, "r1", sett=settings("x_ollama", host=XHOST, model="m2", options={"truncate": True, "num_gpu": 0}))
+q = X["chats"][-1] if X["chats"] else {}
+check("11 Ollama requests carry a top-level truncate false, and options in settings cannot remove or override it", rc == 0 and q.get("truncate") is False and "truncate" not in (q.get("options") or {}) and (q.get("options") or {}).get("num_gpu") == 0, q)
+# refusals: each shape stops the run with the server's numbers; the forced form is not asked again without its schema
+fcard = {"title": "t", "start": "f", "blocks": [{"id": "f", "label": "Fill it", "type": "write", "instruction": "Fill.", "answer": "JSON.", "fields": [{"name": "Name", "kind": "text", "means": "a name"}],
+                                                "slots": [{"name": "Facts", "who": "fixed", "value": "a few facts", "send": True}], "next": [W("@end")]}]}
+for shape, sett, want in (("lemonade", S_LEM, "it counted 6016 tokens and the model is loaded with 4096"), ("llama", S_LEM, "it counted 5000 tokens and the model is loaded with 4096"),
+                          ("ollama", settings("x_ollama2", host=XHOST, model="m2"), "it counted 3032 tokens and the model is loaded with 2048")):
+    for tree, kind in ((wcard("a few facts"), "plain"), (fcard, "forced form")):
+        xreset(refuse=shape); d = mkjob("x_ref_%s_%d" % (shape, len(kind)), tree)
+        rc, out = run(d, "r1", sett=sett); st = state(d, "r1"); ev = events(d, "r1"); rc_ = real_chats()
+        check("11 the %s refusal shape (%s) stops the run with the server's numbers, says nothing was used, and is not asked again" % (shape, kind),
+              rc == 1 and st["at"] == "@ask" and want in (st.get("why") or "") and "Nothing was used" in (st.get("why") or "") and len(rc_) == 1 and ev[-1]["kind"] == "stop" and ev[-1]["note"].startswith("error: the model server refused") and "TooLong" not in ev[-1]["note"],
+              (st.get("why"), len(rc_), [("format" in c or "response_format" in c) for c in rc_]))
+check("11 the refusal shapes become one exception type that carries both numbers (or None when the server does not give them)",
+      LLM_X._refusal(json.dumps(LEMON)).tokens == 6016 and LLM_X._refusal(json.dumps(LLAMA)).window == 4096 and LLM_X._refusal(json.dumps(OLLAMA_REF)).tokens == 3032
+      and LLM_X._refusal(json.dumps({"error": {"code": "context_length_exceeded", "message": "too long"}})).tokens is None and LLM_X._refusal(json.dumps({"error": "schema refused"})) is None, "")
+# why the answer ended
+xreset(finish="length"); d = mkjob("x_len", wcard("a few facts")); rc, out = run(d, "r1", sett=S_LEM); ev = events(d, "r1"); le = [e for e in ev if e.get("llm")]
+check("11 the stop reason is recorded, and on length the event's note says the answer filled its answer room (it may be cut short)", le and le[-1]["llm"]["stop"] == "length" and "filled its answer room of 20 tokens (it may be cut short)" in (le[-1].get("note") or ""), [(e.get("note"), (e.get("llm") or {}).get("stop")) for e in le])
+check("11 a length stop does not change which card runs next", rc == 0 and state(d, "r1")["at"] == "@end", out[-300:])
+xreset(finish="length"); r_ = LLM_X.chat({"host": XHOST, "model": "m2", "window": 4096}, [{"role": "user", "content": "x"}], 5)
+check("11 llm.chat returns the server's done_reason as stop on Ollama too", r_.get("stop") == "length", r_)
+# sizes: counts measured for another model are estimates
+tm = wcard("a few facts"); tm["counts"] = {"model": "m1", "host": XHOST, "runtime": "openai", "how": "the model server's tokenizer", "overhead": {"w": 11},
+                                          "parts": [{"text": p["text"], "tokens": 3} for p in AS.parts(tm, tm["blocks"][0])]}
+cw = tm["blocks"][0]; same = {"model": "m1", "host": XHOST, "runtime": "openai"}
+r_same = AS.size_report(tm, cw, same); r_other = AS.size_report(tm, cw, {"model": "m9", "host": XHOST, "runtime": "openai"}); r_host = AS.size_report(tm, cw, dict(same, host="http://127.0.0.1:2"))
+check("11 counts measured for the model in use are tagged measured; counts from another model or another server are tagged estimate", all(p["tag"] == "measured" for p in r_same["parts"]) and all(p["tag"] == "estimate" for p in r_other["parts"]) and all(p["tag"] == "estimate" for p in r_host["parts"]), (r_same["parts"], r_other["parts"]))
+check("11 estimate() follows the same rule (another model's counts are not used)", AS.estimate(tm, cw, same)["fixed"] == 3 * len(AS.parts(tm, cw)) + 11 and AS.estimate(tm, cw, "m9")["fixed"] != AS.estimate(tm, cw, same)["fixed"] and AS.estimate(tm, cw) == AS.estimate(tm, cw, same), (AS.estimate(tm, cw, same), AS.estimate(tm, cw, "m9")))
+# on a server with no counter, the measured system text of this model is used for the fixed part
+xreset(); tm2 = wcard("a few facts"); tm2["counts"] = {"model": "m2", "overhead": {"w": 4}, "parts": [{"text": p["text"], "tokens": 1} for p in AS.parts(tm2, tm2["blocks"][0])]}
+d = mkjob("x_meas", tm2); rc, out = run(d, "r1", sett=settings("x_ollama3", host=XHOST, model="m2")); le = [e for e in events(d, "r1") if e.get("llm")]
+check("11 without a counter, a card whose fixed parts were measured for this model uses them (still labeled an estimate)", rc == 0 and le and le[-1]["llm"]["count_exact"] is False and "measured for this model" in le[-1]["llm"]["count_how"], le[-1]["llm"].get("count_how") if le else out[-300:])
+
 # =====================================================================  regression: the made-up jobs, real model
 _cfg = _gt.repo_settings(); real_ok, why = _gt.model_status(_cfg)
 for jn, req in (("real", "Do you have any ferns left?"), ("loop1", "I would like to order three ferns please.")):
@@ -656,6 +767,157 @@ for jn, req in (("real", "Do you have any ferns left?"), ("loop1", "I would like
     check("regression %s: ran with the real model through to a recorded end (%d model calls)" % (jn, len(llm)), rc == 0 and ev[-1]["kind"] == "stop" and len(llm) >= 1 and any(e.get("llm") and e["llm"]["form_ok"] for e in ev), out[-1200:])
     print("      steps:", " | ".join(l[:90] for l in state(d, "r1")["log"][-4:]))
 
+# =====================================================================  12  the job check at the start of every run, and the value a slot takes
+sys.path.insert(0, POC)
+import treecheck as TC
+tools_n = '''import os
+HERE = os.path.dirname(os.path.abspath(__file__))
+def _mark(n):
+    os.makedirs(os.path.join(HERE, "work"), exist_ok=True); open(os.path.join(HERE, "work", n), "a").write("x")
+def first(slots): _mark("first.txt"); return "ok", {}
+def bad_arg(x): _mark("bad.txt"); return "ok", {}
+def after(slots): _mark("after.txt"); return "ok", {}
+'''
+def marked(d, n): return os.path.exists(os.path.join(d, "work", n))
+lastnote = lambda d, rid: str(events(d, rid)[-1].get("note"))
+# a problem on one card: the cards before it run, it does not, nothing after it does
+d = mkjob("n_card", {"title": "t", "start": "a", "blocks": [tool("a", "first", [W("b", "ok")]), tool("b", "bad_arg", [W("c", "ok")]), tool("c", "after", [W("@end", "ok")])]}, tools_n)
+rc, out = run(d, "r1"); ev = events(d, "r1")
+check("12 a card with a problem stops the run when it is reached: the card before it ran, it and the one after did not", rc == 1 and marked(d, "first.txt") and not marked(d, "bad.txt") and not marked(d, "after.txt"), out[-400:])
+check("12 the stop is recorded as an error that names the card, gives the problem in the check's words and says nothing was run for it",
+      ev[-1]["kind"] == "stop" and ev[-1]["card"] == "b" and lastnote(d, "r1").startswith("error: the job check found a problem on the card \"b\"") and "exactly one argument named slots" in lastnote(d, "r1") and "nothing was run for this card" in lastnote(d, "r1"), lastnote(d, "r1"))
+check("12 the state says stopped and asking (never looks busy), and the earlier card has its event", state(d, "r1")["at"] == "@ask" and any(e["card"] == "a" and e["kind"] == "tool" for e in ev), state(d, "r1")["at"])
+# a problem that belongs to no one card stops the run before the first card
+d = mkjob("n_tree", {"title": "t", "start": "zz", "blocks": [tool("a", "first", [W("@end", "ok")])]}, tools_n)
+rc, out = run(d, "r1", start="a")
+check("12 a problem tied to no card stops the run at the start: nothing ran, the words say so", rc == 1 and not marked(d, "first.txt") and "belongs to no one card" in lastnote(d, "r1") and "first card" in lastnote(d, "r1") and lastnote(d, "r1").startswith("error: "), lastnote(d, "r1"))
+# a warning never stops a run
+d = mkjob("n_warn", {"title": "t", "start": "a", "blocks": [dict(tool("a", "first", [W("@end", "ok")]), slots=[{"name": "Input", "who": "fixed", "value": "data/report.csv"}])]}, tools_n)
+c = TC.check_tree(json.load(open(os.path.join(d, "tree.json"))), tools_n, 4096, 0, set())
+rc, out = run(d, "r1")
+check("12 a warning does not stop a run (the check warns, the run finishes)", any("looks like a place on disk" in w for w in c["warnings"]) and not c["problems"] and rc == 0 and state(d, "r1")["at"] == "@end" and marked(d, "first.txt"), (c["warnings"], c["problems"], out[-300:]))
+# a single card test and a tool test are not gated
+tree_s = {"title": "t", "start": "a", "blocks": [tool("a", "first", [W("b", "ok")]), tool("b", "bad_arg", [W("w", "ok")]),
+          {"id": "w", "label": "Write it", "type": "write", "instruction": "Write.", "answer": "One line.", "maxWords": 5, "answerRoom": 20, "slots": [], "next": [W("@end")]}]}
+d = mkjob("n_single", tree_s, tools_n); vf = os.path.join(d, "v.json"); open(vf, "w").write("{}"); del ANSWERS[:]; ANSWERS.append("fine")
+rc, out = run(d, "r1", "--single", "w", "--values", vf)
+check("12 a single card test runs even though another card of the job has a problem", rc == 0 and "ANSWER: fine" in out, out[-300:])
+sb = os.path.join(d, "sandbox"); os.makedirs(os.path.join(sb, "work")); os.makedirs(os.path.join(sb, "_run")); shutil.copy(os.path.join(d, "tools.py"), os.path.join(sb, "tools.py")); spec_p = os.path.join(d, "spec.json"); res_p = os.path.join(d, "res.json")
+json.dump({"card": "a", "slots": {}, "out": res_p}, open(spec_p, "w"))
+subprocess.run([sys.executable, RUNNER, os.path.join(d, "tree.json"), sb, "--tool-test", spec_p], capture_output=True, text=True, cwd=POC, env=dict(os.environ, GAIATREE_SETTINGS=settings("default")), timeout=120)
+rr = json.load(open(res_p)) if os.path.exists(res_p) else {}
+check("12 a tool test runs one card even though another card of the job has a problem", rr.get("status") == "ok" and not rr.get("raised"), rr)
+# an answer room that is not above 0 stops the card, with no call to the model
+bad_room = wcard("hello"); bad_room["blocks"][0]["answerRoom"] = 0
+d = mkjob("n_room", bad_room); n0 = len(REQS); rc, out = run(d, "r1")
+check("12 an answer room of 0 is a problem on its card: the run stops there and no call goes to the model", rc == 1 and len(REQS) == n0 and "answer room of 0" in lastnote(d, "r1") and "no model call" in lastnote(d, "r1"), (len(REQS) - n0, lastnote(d, "r1")))
+# a loop of cards with no way out stops the run when it gets in
+d = mkjob("n_loop", {"title": "t", "start": "a", "blocks": [tool("a", "first", [W("b", "ok")]), tool("b", "after", [W("a", "ok")])]}, tools_n)
+rc, out = run(d, "r1")
+check("12 a loop of cards with no way out stops the run when it reaches the first card of the loop, and names the cards", rc == 1 and not marked(d, "first.txt") and "wire only to each other" in lastnote(d, "r1") and '"a"' in lastnote(d, "r1") and '"b"' in lastnote(d, "r1"), lastnote(d, "r1"))
+
+# ---- which value a slot receives
+tools_s = '''import json
+def mk(slots): return "ok", {"Alpha": "a1", "Beta": "b2", "_note": "hidden"}
+def mk_short(slots):
+    if slots.get("never"): return "ok", {"Alpha": "a1", "Beta": "b2"}
+    return "ok", {"Alpha": "a1"}
+def use(slots): return "ok", {"got": json.dumps(slots, sort_keys=True)}
+'''
+def slot_run(name, producer, slots):
+    c = tool("u", "use", [W("@end", "ok")]); c["slots"] = slots
+    d = mkjob(name, {"title": "t", "start": "m", "blocks": [tool("m", producer, [W("u", "ok")]), c]}, tools_s)
+    run(d, "r1"); return json.loads(state(d, "r1")["given"]["u"]["got"]), d
+sv = lambda *a, **k: [dict({"name": n, "who": "tool", "from": "m"}, **({"take": t} if t else {})) for n, t in a]
+got, _d = slot_run("n_s1", "mk", sv(("beta", None), (" ALPHA ", None)))
+check("12 a slot takes the value with its own name whatever the letter case and the spaces around it", got == {"beta": "b2", " ALPHA ": "a1"}, got)
+got, _d = slot_run("n_s2", "mk", sv(("Other", "Beta")))
+check("12 a slot with take receives the value named in take, whatever the slot is called", got == {"Other": "b2"}, got)
+got, _d = slot_run("n_s3", "mk", sv(("Alpha", "Beta")))
+check("12 take wins over a name match", got == {"Alpha": "b2"}, got)
+got, _d = slot_run("n_s4", "mk", sv(("Other", "beta ")))
+check("12 take also ignores letter case and surrounding spaces", got == {"Other": "b2"}, got)
+got, _d = slot_run("n_s5", "mk_short", sv(("Beta", None)))
+check("12 a card that can hand on the value but did not gives the slot an empty value, never another field's value", got == {"Beta": ""}, got)
+got, _d = slot_run("n_s6", "mk_short", sv(("Other", "Beta")))
+check("12 the same with take: an empty value, not the first one", got == {"Other": ""}, got)
+got, _d = slot_run("n_s7", "mk", sv(("Thing", None)))
+check("12 a slot whose name matches nothing the card declares still takes the first value (trees from before take), never the engine's note", got == {"Thing": "a1"}, got)
+got, _d = slot_run("n_s8", "mk", sv(("_note", None)))
+check("12 a key that starts with an underscore is never handed to a slot, named or not", got == {"_note": "a1"}, got)
+gt = {"id": "g", "label": "Ask", "type": "gate", "say": "Go?", "slots": [], "gives": ["Advice"], "next": [dict(W("u"), answer="yes"), dict(W("@end"), answer="no")]}
+c = tool("u", "use", [W("@end", "ok")]); c["slots"] = [{"name": "Your yes", "who": "tool", "from": "g"}]
+d = mkjob("n_s9", {"title": "t", "start": "g", "blocks": [gt, c]}, tools_s); run(d, "r1"); run(d, "r1", "--answer", "yes", "--gate-occurrence", "1")
+check("12 a slot taking a gate's answer is unchanged", json.loads(state(d, "r1")["given"]["u"]["got"]) == {"Your yes": "yes"}, state(d, "r1")["given"].get("u"))
+
+# =====================================================================  13  review fixes: a declared value the tool did not return, the count's labels, the caches, the control-folder guard
+tools_k = """import json
+def mk_dyn(slots):
+    out = {}
+    out["A"] = "a1"
+    return "ok", out
+def use(slots): return "ok", {"got": json.dumps(slots, sort_keys=True)}
+"""
+def k_run(name, slots):
+    m = tool("m", "mk_dyn", [W("u", "ok")]); m["gives"] = ["A", "B"]
+    c = tool("u", "use", [W("@end", "ok")]); c["slots"] = slots
+    d = mkjob(name, {"title": "t", "start": "m", "blocks": [m, c]}, tools_k)
+    run(d, "r1"); return json.loads(state(d, "r1")["given"]["u"]["got"])
+got = k_run("n_k1", [{"name": "B", "who": "tool", "from": "m"}])
+check("13 a tool card that declares A and B and returns only A: the slot B gets an empty value, never A's", got == {"B": ""}, got)
+got = k_run("n_k2", [{"name": "A", "who": "tool", "from": "m"}, {"name": "B", "who": "tool", "from": "m"}])
+check("13 the same card: the slot A still gets A's value and B stays empty", got == {"A": "a1", "B": ""}, got)
+
+# saved measurements may only replace the plain character estimate, never a count made from tokenized messages
+def measured_card(value, per_part=1, oh=4):
+    t = wcard(value); t["counts"] = {"model": "m1", "host": XHOST, "runtime": "openai", "how": "1-token calls to the model", "overhead": {"w": oh},
+                                     "parts": [{"text": q["text"], "tokens": per_part} for q in AS.parts(t, t["blocks"][0])]}
+    return t
+import re as _re13
+xreset(tmpl=False); d = mkjob("x_m_over", measured_card("a " * 4500))   # tokenized: about 4,516 (over 4,096); measured parts plus characters: about 2,270 (under)
+rc, out = run(d, "r1", sett=S_LEM); st = state(d, "r1"); mm = _re13.search(r"about (\d+) tokens of text", st.get("why") or "")
+check("13 a tokenizer-only count over the window is not replaced by a lower measured-plus-characters figure: the card is not sent and the stop gives the tokenized number", rc == 1 and not real_chats() and mm and 4300 <= int(mm.group(1)) <= 4600 and "an estimate" in (st.get("why") or ""), (st.get("why"), len(real_chats())))
+xreset(tmpl=False); d = mkjob("x_m_fit", measured_card("abcdefghij " * 1800))   # tokenized: about 1,816 (fits); measured parts plus characters: about 4,960 (over)
+rc, out = run(d, "r1", sett=S_LEM); st = state(d, "r1"); le = [e for e in events(d, "r1") if e.get("llm")]
+check("13 a tokenizer-only count that fits is not replaced by a higher measured-plus-characters figure: the card is sent, with the tokenized count", rc == 0 and st["at"] == "@end" and len(real_chats()) == 1 and le and le[-1]["llm"]["count_how"].startswith("estimate: tokenized messages plus") and le[-1]["llm"]["count"] < 2000, (st.get("why"), out[-300:], le[-1]["llm"].get("count_how") if le else None))
+
+# the count's labels and the caches (llm.count on the fake server)
+cfg13 = {"runtime": "openai", "host": XHOST, "model": "m13"}; msgs13 = [{"role": "system", "content": "a b"}, {"role": "user", "content": "c d"}]
+xreset(tmpl=False); r13 = LLM_X.count(cfg13, msgs13); n13 = len(X["chats"])
+check("13 tokenized messages plus learned template tokens are an estimate (14 here: 4 words and 10 learned), never exact", r13["exact"] is False and r13["tokens"] == 14 and r13["how"].startswith("estimate: tokenized messages plus 10 learned template tokens"), r13)
+LLM_X.count(cfg13, msgs13)
+check("13 the learned template tokens are reused for the same settings (no new template call)", len(X["chats"]) == n13, (n13, len(X["chats"])))
+LLM_X.count(dict(cfg13, request={"chat_template_kwargs": {"enable_thinking": False}}), msgs13)
+check("13 the learned template tokens are not reused when the request settings change (learned again)", len(X["chats"]) == n13 + 1, (n13, len(X["chats"])))
+LLM_X.count(cfg13, msgs13)
+check("13 going back to the first request settings finds the first count in the cache", len(X["chats"]) == n13 + 1, (n13, len(X["chats"])))
+xreset(tmpl=True); r13 = LLM_X.count(dict(cfg13, model="m13b"), msgs13)
+check("13 a whole chat rendered and tokenized by the server (/apply-template) is the exact count: 14 here, labeled exact", r13["exact"] is True and r13["tokens"] == 14 and r13["how"].startswith("exact:") and not X["chats"], r13)
+xreset(tok_deny=("m13bad",)); LLM_X._TOK.clear()   # forget what was found about this server so far, so discovery starts fresh
+tb = LLM_X.tokens(dict(cfg13, model="m13bad"), "x y"); tg = LLM_X.tokens(dict(cfg13, model="m13good"), "x y")
+check("13 a tokenizer that fails for one model does not suppress discovery for another model on the same server", tb is None and tg == 2, (tb, tg))
+
+# the control folder as an extra write root: the Work-folder guard still blocks it
+g13 = os.path.join(ROOT, "guard13"); os.makedirs(os.path.join(g13, ".claude")); os.makedirs(os.path.join(g13, "runs", "r1"))
+gs13 = os.path.join(ROOT, "guard13.py")
+open(gs13, "w", encoding="utf-8").write("""import sys, os
+sys.path.insert(0, sys.argv[1])
+import runner as R
+job, control, run_dir = sys.argv[2], sys.argv[3], sys.argv[4]
+R.install_guard(job, run_dir, {"host": "http://127.0.0.1:1"}, {}, extra_work=[control])
+victim = os.path.join(control, "f.txt")
+try:
+    with open(victim, "w") as f: f.write("x")
+except R.Blocked as e:
+    assert "keeps for itself" in str(e), str(e)
+else: raise AssertionError("control-folder write was allowed")
+assert not os.path.exists(victim)
+print("blocked")
+""")
+rg13 = subprocess.run([sys.executable, "-I", "-B", gs13, POC, g13, os.path.join(g13, ".claude"), os.path.join(g13, "runs", "r1")], capture_output=True, text=True, timeout=120)
+check("13 a control folder granted as an extra write root is still blocked, and no file is written there", rg13.returncode == 0 and "blocked" in rg13.stdout and not os.path.exists(os.path.join(g13, ".claude", "f.txt")), rg13.stdout + rg13.stderr)
+
+srvx.shutdown(); srvx.server_close()   # the fake server of sections 11 and 13 stops here
 # cleanup of leftovers outside jobs
 srv.shutdown(); srv.server_close()
 _gt.cleanup_temps()

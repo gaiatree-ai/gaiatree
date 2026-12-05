@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 GaiaMP Holdings LLC
 # GaiaTree tools for Claude: a stdio MCP server named "gaiatree", stdlib only. Knows no job: it works on the one job it is started for.
 # usage: python claude_tools.py --job <job id> --port <dashboard port> [--role build|tests]
 # role build (default): the builder's tools. role tests: only get_job (no card wording), list_test_targets, read_sample and save_tests, for the separate test writer.
@@ -10,6 +12,7 @@ ARGS = None
 def call(method, path, body=None, timeout=330):
     """one dashboard request; returns (status code, parsed json)"""
     url = "http://127.0.0.1:%d/api/job/%s/%s" % (ARGS.port, ARGS.job, path)
+    if not url.startswith("http://127.0.0.1:"): raise ValueError("the tools only call this computer's dashboard")
     data = None if body is None else json.dumps(body).encode("utf-8")
     # every request carries this dashboard start's token (given in the MCP config as GAIATREE_TOKEN) and says it is the Claude tools asking
     rq = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json", "X-GaiaTree-Token": os.environ.get("GAIATREE_TOKEN", ""), "X-GaiaTree-Client": "claude-tools"})
