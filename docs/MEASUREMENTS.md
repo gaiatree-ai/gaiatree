@@ -2,6 +2,10 @@
 
 Everything here was measured on one desktop (Intel i7-12700KF, 64 GB RAM, an RTX 3070 with 8 GB and a TITAN V with 12 GB) on December 4, 2026. It is a first measurement, not a benchmark: one PC, one family of models, made-up jobs.
 
+## In short
+
+On one desktop, a 9B model passes 69 to 75 of 75 saved tests on a graphics card (Lemonade and Ollama) at 0.15 to 0.5 seconds a card, and 71 to 74 on the processor alone. A second measurement runs the same model on an 8 GB card through four made-up tasks both ways: piece by piece, and the whole task in one request. The tables, the method and the limits are below.
+
 ## The saved tests, by model and runtime
 
 | Local model | Runtime | Runs on | Tests passed (of 75) | Seconds per card: pick / write | Memory it took |

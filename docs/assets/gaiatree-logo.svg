@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="250 40 180 180" width="180" height="180" role="img" aria-label="GaiaTree logo: a green leaf whose veins are circuit traces">
+  <title>GaiaTree</title>
+  <path d="M340 215 C262 172 270 84 340 45 C410 84 418 172 340 215 Z" fill="#2E7D4F"/>
+  <g fill="none" stroke="#E8F5E9" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M340 200 L340 68"/>
+    <path d="M340 175 L312 175 L302 160"/>
+    <path d="M340 150 L370 150 L381 135"/>
+    <path d="M340 122 L316 122 L308 108"/>
+    <path d="M340 98 L362 98 L369 86"/>
+  </g>
+  <g fill="#E8F5E9">
+    <circle cx="302" cy="160" r="4.5"/>
+    <circle cx="381" cy="135" r="4.5"/>
+    <circle cx="308" cy="108" r="4.5"/>
+    <circle cx="369" cy="86" r="4.5"/>
+  </g>
+</svg>

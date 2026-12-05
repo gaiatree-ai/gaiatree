@@ -6,7 +6,7 @@
 - [ ] `python tests/run_all.py` passes on my machine (its last line is pasted below).
 - [ ] No job-specific code: no site, company, person or kind of job is named in the engine, the kit or the dashboard, and examples are made up and labeled as examples.
 - [ ] No private data: no real job files, names, messages, paths from my computer, keys or tokens.
-- [ ] New behavior has a check in `tests/`, and the wording in README, SECURITY and the kit says only what the code does.
+- [ ] New behavior has a check in `tests/`, and the wording in README, the files in `docs/`, SECURITY and the kit says only what the code does.
 - [ ] One focused change; a large one was agreed in an issue first.
 
 **Test result** (the last line of `python tests/run_all.py`; add your runtime, model and graphics card if the change touches the local model)
