@@ -503,6 +503,16 @@ def main():
     T = None; S = None; tools = None
     job_dir = os.path.abspath(a.tools_dir)
     run_dir = os.path.dirname(os.path.abspath(a.state)) if a.state else None
+    # A run works in the job's folder, as a tool test does in its sandbox: a tool's relative paths (its "work" folder) mean the same in a test,
+    # a run from the dashboard, `gaiatree.py run` and an exported copy, whatever folder the run was started from.
+    for k in ("tree", "state", "events"):
+        if getattr(a, k): setattr(a, k, os.path.abspath(getattr(a, k)))
+    if a.single and a.values: a.values = os.path.abspath(a.values)
+    if os.environ.get("GAIATREE_SETTINGS"): os.environ["GAIATREE_SETTINGS"] = os.path.abspath(os.environ["GAIATREE_SETTINGS"])
+    cfg["browser_profile"] = BR.profile_dir(cfg)
+    browser_path = str(cfg.get("browser") or "auto").strip()
+    if browser_path.lower() != "auto": cfg["browser"] = os.path.abspath(browser_path)
+    os.chdir(job_dir)
 
     def event(card, kind, result, nxt=None, note_=None, llm=None, shows=None, extra=None):
         e = {"t": datetime.now().isoformat(timespec="seconds"), "card": card["id"] if card else None, "label": card["label"] if card else "",

@@ -957,6 +957,80 @@ with _m14.patch("os.replace", _flaky14(1000)), _m14.patch("time.sleep", lambda s
 check("14 a rename that is refused every time still fails in the end, leaves the old text and no temp file", raised14 and open(p14).read() == "old" and not [n for n in os.listdir(d14) if n.startswith("always.txt.tmp")], os.listdir(d14))
 shutil.rmtree(d14, ignore_errors=True)
 
+# ---- 15: a run works in the job's folder, as a tool test does, so a tool's relative "work" path means the same in both
+print("15 a run works in the job's folder")
+tools15 = '''import os
+def rel_save(slots):
+    os.makedirs("work", exist_ok=True)
+    with open(os.path.join("work", "rel.txt"), "w", encoding="utf-8") as f: f.write("x")
+    return "ok", {}
+'''
+t15 = {"title": "t", "start": "a", "blocks": [tool("a", "rel_save", [W("@end", "ok"), W("@ask", "anything else")])]}
+d15 = mkjob("t_relwork", t15, tools15, {"allow": {}})
+rc15, out15 = run(d15, "r1")   # started from the program folder, as the dashboard and gaiatree.py run start it
+ev15 = events(d15, "r1")
+check("15 a tool writing to a relative work folder succeeds in a run started from another folder", rc15 == 0 and any(e["kind"] == "tool" and e["result"] == "ok" for e in ev15) and os.path.isfile(os.path.join(d15, "work", "rel.txt")), out15)
+check("15 and nothing lands in the folder the run was started from", not os.path.exists(os.path.join(POC, "work", "rel.txt")), out15)
+# relative paths given to the engine still mean the folder it was started from
+shutil.rmtree(os.path.join(d15, "work"), ignore_errors=True); os.makedirs(os.path.join(d15, "runs", "r2"), exist_ok=True)
+env15 = dict(os.environ, PYTHONIOENCODING="utf-8", GAIATREE_SETTINGS=os.path.relpath(settings("default"), JOBS))
+r15 = subprocess.run([sys.executable, RUNNER, os.path.join("t_relwork", "tree.json"), "t_relwork", os.path.join("t_relwork", "runs", "r2", "state.json"), "a",
+                      "--events", os.path.join("t_relwork", "runs", "r2", "events.jsonl")], capture_output=True, text=True, env=env15, cwd=JOBS, timeout=600)
+check("15 relative tree, state, events and settings paths are read from the folder the run was started from", r15.returncode == 0 and os.path.isfile(os.path.join(d15, "runs", "r2", "state.json"))
+      and os.path.isfile(os.path.join(d15, "runs", "r2", "events.jsonl")) and os.path.isfile(os.path.join(d15, "work", "rel.txt")), r15.stdout + r15.stderr)
+# settings that name paths, a relative Work folder and grant, settings read again during the run, and a --single values file (the model and browser stubbed)
+L15 = os.path.join(JOBS, "_t_relwork_launch")
+shutil.rmtree(L15, ignore_errors=True); os.makedirs(L15)
+open(os.path.join(L15, "launch.py"), "w", encoding="utf-8").write('''import json, os, sys
+sys.path.insert(0, sys.argv.pop(1))
+import runner as R
+R.BR.read_page = lambda url, wait, scroll, max_chars, link_contains, max_links, settings, **kw: {"text": json.dumps({"profile": R.BR.profile_dir(settings), "browser": R.BR.find_browser(settings)})}
+R.LLM.count = lambda *a, **k: {"tokens": 1, "exact": True, "how": "stub"}
+R.LLM.chat = lambda *a, **k: {"text": "ok", "in": 1, "out": 1, "seconds": 0, "stop": "stop"}
+raise SystemExit(R.main())
+''')
+def launch15(name, tree, tools="", allow=None, single=False):
+    L = os.path.join(L15, name); J = os.path.join(L, "job"); os.makedirs(J)
+    json.dump(tree, open(os.path.join(J, "tree.json"), "w")); open(os.path.join(J, "tools.py"), "w").write(tools)
+    json.dump({"allow": allow or {}}, open(os.path.join(J, "job.json"), "w"))
+    json.dump({"browser_profile": "profile", "browser": "fake-browser.exe", "host": "http://127.0.0.1:0", "max_steps": 777}, open(os.path.join(L, "settings.json"), "w"))
+    open(os.path.join(L, "fake-browser.exe"), "w").write("never started")
+    json.dump({"Input": "a value from the starting folder"}, open(os.path.join(L, "values.json"), "w"))
+    args = [os.path.join("job", "tree.json"), "job"] + (["--single", "a", "--values", "values.json"] if single else [os.path.join("run", "state.json"), "a"]) + ["--events", "events.jsonl"]
+    if not single: os.makedirs(os.path.join(L, "run"))
+    p = subprocess.run([sys.executable, "-B", os.path.join(L15, "launch.py"), POC] + args, cwd=L, capture_output=True, text=True, timeout=120,
+                       env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1", GAIATREE_SETTINGS="settings.json"))
+    st = json.load(open(os.path.join(L, "run", "state.json"), encoding="utf-8")) if not single and os.path.isfile(os.path.join(L, "run", "state.json")) else {}
+    return L, p, st
+L, p15, st15 = launch15("browser", {"title": "t", "start": "a", "blocks": [{"id": "a", "label": "a", "type": "tool", "tool": {"name": "@browser_read"}, "set": {"url": "https://example.org/"}, "slots": [],
+    "next": [{"to": "@end", "when": "read"}, {"to": "@ask", "when": "anything else"}]}]}, allow={"browser": {"sites": ["example.org"], "read_only": True, "click_type": False, "submit": False, "sign_in": False}})
+try: got15 = json.loads(st15["given"]["a"]["text"])
+except (KeyError, TypeError, ValueError): got15 = {}
+check("15 a relative browser profile and browser path in the settings still mean the folder the run was started from",
+      os.path.normcase(got15.get("profile") or "") == os.path.normcase(os.path.join(L, "profile")) and bool(got15.get("browser")), p15.stdout + p15.stderr + json.dumps(got15))
+L, p15, st15 = launch15("guard", {"title": "t", "start": "a", "blocks": [{"id": "a", "label": "a", "type": "tool", "tool": {"name": "save", "does": "write files"},
+    "slots": [{"name": "Work folder", "who": "fixed", "value": "custom"}], "next": [{"to": "@end", "when": "ok"}, {"to": "@ask", "when": "anything else"}]}]}, '''import os, runner
+def save(slots):
+    for folder in (slots["Work folder"], "../granted"):
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "saved.txt"), "w") as f: f.write("ok")
+    blocked = False
+    try:
+        with open("../denied.txt", "w") as f: f.write("bad")
+    except PermissionError: blocked = True
+    return "ok", {"blocked": blocked, "settings": runner.load_settings()["max_steps"]}
+''', {"write": ["../granted"]})
+g15 = (st15.get("given") or {}).get("a") or {}
+check("15 a relative Work folder and a relative granted folder are the job's; a write elsewhere is still blocked; settings read again during the run are the same file",
+      g15.get("blocked") is True and g15.get("settings") == 777 and os.path.isfile(os.path.join(L, "job", "custom", "saved.txt")) and os.path.isfile(os.path.join(L, "granted", "saved.txt"))
+      and not os.path.exists(os.path.join(L, "denied.txt")), p15.stdout + p15.stderr + json.dumps(g15))
+L, p15, st15 = launch15("single", {"title": "t", "start": "a", "blocks": [{"id": "a", "label": "a", "type": "write", "instruction": "Write ok", "does": "Write ok",
+    "slots": [{"name": "Input", "who": "you", "send": True, "cap": 100}], "gives": ["Text"], "maxWords": 5, "next": [{"to": "@end"}]}]}, single=True)
+ev15s = [json.loads(x) for x in open(os.path.join(L, "events.jsonl"), encoding="utf-8").read().splitlines()] if os.path.isfile(os.path.join(L, "events.jsonl")) else []
+check("15 a relative --single values file and events file still mean the folder the run was started from",
+      any("a value from the starting folder" in (e.get("llm") or {}).get("sent_user", "") for e in ev15s), p15.stdout + p15.stderr)
+shutil.rmtree(L15, ignore_errors=True)
+
 _gt.cleanup_temps()
 
 print("\n%d checks, %d passed, %d failed, %d skipped" % (len(PASSED) + len(FAILS), len(PASSED), len(FAILS), len(SKIPPED)))
