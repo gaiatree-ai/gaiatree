@@ -1031,6 +1031,114 @@ check("15 a relative --single values file and events file still mean the folder 
       any("a value from the starting folder" in (e.get("llm") or {}).get("sent_user", "") for e in ev15s), p15.stdout + p15.stderr)
 shutil.rmtree(L15, ignore_errors=True)
 
+# ---- 16: background launches preserve CREATE_NO_WINDOW
+print("16 no windows")
+import ast
+
+def shape16(node):
+    return ast.dump(node, include_attributes=False)
+
+def expression16(text):
+    return shape16(ast.parse(text, mode="eval").body)
+
+# Exact AST contracts deliberately fail closed when reviewed launch plumbing changes.
+# Whitespace, comments and numeric spelling do not affect these contracts.
+flags16 = {expression16(x) for x in (
+    "0x08000000", '0x08000000 if os.name == "nt" else 0')}
+base16 = expression16("0x08000000 | 0x00000200")
+base_flags16 = {expression16(x) for x in ("base", "base | 0x01000000")}
+kw_contract16 = {
+    ("gaiatree.py", "spawn_detached"): [
+        'kw = dict(stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=env, cwd=HERE, close_fds=True)',
+        'subprocess.Popen(cmd, start_new_session=True, **kw)',
+        'subprocess.Popen(cmd, creationflags=base | 0x01000000, **kw)',
+        'subprocess.Popen(cmd, creationflags=base, **kw)'],
+    ("dashboard/server.py", "spawn"): [
+        'kw.setdefault("start_new_session", True)',
+        'subprocess.Popen(cmd, **kw)',
+        'kw["creationflags"] = kw.get("creationflags", 0) | 0x4',
+        'subprocess.Popen(cmd, **kw)'],
+    ("dashboard/testkit.py", "run_tool_test"): [
+        'kw = dict(cwd=S, env=dict(os.environ, PYTHONIOENCODING="utf-8"), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=0x08000000 if os.name == "nt" else 0)',
+        'spawn(cmd, **kw)'],
+    ("browser.py", "ensure_browser"): [
+        'kw = {"creationflags": 0x00000008 | 0x00000200} if os.name == "nt" else {"start_new_session": True}',
+        'subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)'],
+}
+
+def kw_uses16(scope, parents):
+    # Include every use of kw, including reassignment, mutation and forwarding.
+    # Compare the outermost assignment/call containing each use, once per node.
+    found = {}
+    for node in ast.walk(scope):
+        if not isinstance(node, ast.Name) or node.id != "kw": continue
+        cur, outer = node, node
+        while cur is not scope:
+            if isinstance(cur, (ast.Assign, ast.AugAssign, ast.Delete, ast.Call)): outer = cur
+            cur = parents[cur]
+        # For p = Popen(..., **kw), the relevant operation is the call.
+        if isinstance(outer, ast.Assign) and not any(
+                isinstance(n, ast.Name) and n.id == "kw" for t in outer.targets for n in ast.walk(t)):
+            outer = outer.value
+        found[id(outer)] = outer
+    return [shape16(n) for n in sorted(found.values(), key=lambda n: (n.lineno, n.col_offset))]
+
+expected_kw16 = {}
+for key16, snippets16 in kw_contract16.items():
+    expected_kw16[key16] = []
+    for snippet16 in snippets16:
+        node16 = ast.parse(snippet16).body[0]
+        expected_kw16[key16].append(shape16(node16.value if isinstance(node16, ast.Expr) else node16))
+
+starts16, bare16, seen_kw16 = 0, [], set()
+for root16, dirs16, files16 in os.walk(POC):
+    dirs16[:] = [x for x in dirs16 if x not in ("tests", "jobs", ".git", "__pycache__")]
+    for f16 in files16:
+        if not f16.endswith(".py"): continue
+        p16 = os.path.join(root16, f16); rel16 = os.path.relpath(p16, POC).replace(os.sep, "/")
+        with open(p16, encoding="utf-8") as src16: tree16 = ast.parse(src16.read())
+        parents16 = {child: parent for parent in ast.walk(tree16) for child in ast.iter_child_nodes(parent)}
+        for scope16 in ast.walk(tree16):
+            if not isinstance(scope16, (ast.FunctionDef, ast.AsyncFunctionDef)): continue
+            key16 = (rel16, scope16.name)
+            if key16 in expected_kw16:
+                if key16 in seen_kw16 or kw_uses16(scope16, parents16) != expected_kw16[key16]:
+                    bare16.append("%s:%d changed reviewed kw plumbing" % (rel16, scope16.lineno))
+                seen_kw16.add(key16)
+        for n16 in ast.walk(tree16):
+            if not isinstance(n16, ast.Call): continue
+            fn16 = n16.func
+            name16 = fn16.attr if isinstance(fn16, ast.Attribute) and isinstance(fn16.value, ast.Name) and fn16.value.id == "subprocess" else fn16.id if isinstance(fn16, ast.Name) and fn16.id == "spawn" else None
+            if name16 not in ("run", "Popen", "call", "check_output", "check_call", "spawn"): continue
+            starts16 += 1
+            ancestors16, cur16 = [], n16
+            while cur16 in parents16:
+                cur16 = parents16[cur16]; ancestors16.append(cur16)
+            scope16 = next((n for n in ancestors16 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))), tree16)
+            key16 = (rel16, getattr(scope16, "name", ""))
+            values16 = [k.value for k in n16.keywords if k.arg == "creationflags"]
+            valid16 = len(values16) == 1 and shape16(values16[0]) in flags16
+            if values16 and key16 == ("gaiatree.py", "spawn_detached") and shape16(values16[0]) in base_flags16:
+                stores16 = [n for n in ast.walk(scope16) if isinstance(n, ast.Name) and n.id == "base" and isinstance(n.ctx, (ast.Store, ast.Del))]
+                assignment16 = parents16[stores16[0]] if len(stores16) == 1 else None
+                valid16 = isinstance(assignment16, ast.Assign) and assignment16.lineno < n16.lineno and shape16(assignment16.value) == base16
+            if not values16 and key16 in expected_kw16 and shape16(n16) in expected_kw16[key16]:
+                valid16 = True
+                # The detached server's flagless call is exclusively a non-Windows return.
+                if key16 == ("gaiatree.py", "spawn_detached"):
+                    valid16 = any(isinstance(a, ast.If) and shape16(a.test) == expression16('os.name != "nt"') and any(n16 in ast.walk(b) for b in a.body) for a in ancestors16)
+            if not valid16: bare16.append("%s:%d %s has unreviewed Windows flags" % (rel16, n16.lineno, name16))
+check("16 every background start retains reviewed no-window flags and forwarding", starts16 >= 15 and not bare16 and seen_kw16 == set(expected_kw16), bare16)
+# a process started with no console at all (DETACHED_PROCESS) makes Windows open a visible console for every console program it starts; only the browser window may start that way
+det16 = []
+for root16, dirs16, files16 in os.walk(POC):
+    dirs16[:] = [x for x in dirs16 if x not in ("tests", "jobs", ".git", "__pycache__")]
+    for f16 in files16:
+        if f16.endswith(".py") and f16 != "browser.py":
+            src16 = open(os.path.join(root16, f16), encoding="utf-8").read()
+            if re.search(r"0x0*8\b(?!0)|DETACHED_PROCESS\s*[|=)]", src16.replace("CREATE_NO_WINDOW", "")): det16.append(os.path.relpath(os.path.join(root16, f16), POC))
+check("16 nothing but the browser window starts with no console (DETACHED_PROCESS), so its children cannot open windows", not det16, det16)
+
 _gt.cleanup_temps()
 
 print("\n%d checks, %d passed, %d failed, %d skipped" % (len(PASSED) + len(FAILS), len(PASSED), len(FAILS), len(SKIPPED)))

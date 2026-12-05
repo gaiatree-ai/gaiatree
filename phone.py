@@ -3,11 +3,11 @@
 # Small helper for driving an Android phone over adb. Knows no app and no job.
 # Reads the screen as a list of text and buttons (the phone's own description of what is showing),
 # and can tap a listed item, swipe up or down, and type text. Nothing here decides anything.
-import subprocess, re, sys, time
+import os, subprocess, re, sys, time
 import xml.etree.ElementTree as ET
 
 def adb(*args, timeout=30):
-    r = subprocess.run(["adb"] + list(args), capture_output=True, timeout=timeout)
+    r = subprocess.run(["adb"] + list(args), capture_output=True, timeout=timeout, creationflags=0x08000000 if os.name == "nt" else 0)
     return r.stdout.decode("utf-8", "replace"), r.returncode
 
 def connected():

@@ -365,7 +365,7 @@ def shutdown(settings):
     if proc is not None:
         try: proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
-            if os.name == "nt": subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+            if os.name == "nt": subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, creationflags=0x08000000)
             else: proc.kill()
             try: proc.wait(timeout=10)
             except Exception: pass

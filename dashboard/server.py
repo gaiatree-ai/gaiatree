@@ -293,7 +293,7 @@ def launch(j, rid, extra):
         if os.path.getsize(rl) > LOG_CAP: os.replace(rl, rl + ".old")   # one old log is kept; a run that is resumed many times does not grow one file forever
     except OSError: pass
     log = open(rl, "a", encoding="utf-8")
-    try: PROCS[(j.id, rid)] = spawn(cmd, stdout=log, stderr=log, cwd=POC, env=env)
+    try: PROCS[(j.id, rid)] = spawn(cmd, stdout=log, stderr=log, cwd=POC, env=env, creationflags=0x08000000 if os.name == "nt" else 0)
     except OSError as ex:   # the launch failed: the run says so, it does not look busy or empty
         R.append_line(os.path.join(d, "events.jsonl"), {"t": datetime.now().isoformat(timespec="seconds"), "card": None, "label": "", "kind": "stop", "result": "stop and ask you", "next": None, "note": "error: could not start: %s" % ex})
         return False
@@ -450,7 +450,7 @@ def api_watch():
     gpus, models = [], []
     try:
         o = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.used,memory.total,utilization.gpu", "--format=csv,noheader,nounits"],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4).stdout
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4, creationflags=0x08000000 if os.name == "nt" else 0).stdout
         for line in o.strip().splitlines():
             p = [x.strip() for x in line.split(",")]
             if len(p) >= 4: gpus.append({"name": p[0], "used_mb": float(p[1]), "total_mb": float(p[2]), "util": float(p[3])})

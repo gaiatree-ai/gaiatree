@@ -139,12 +139,12 @@ def free_port():
     raise Fail("No free port was found on 127.0.0.1.")
 
 def spawn_detached(cmd, log, env):
-    """the server runs on after this command ends: its own process group, no console, out of the caller's job object when Windows allows it"""
+    """the server runs on after this command ends: its own process group, its own hidden console (so programs it starts show no window either), out of the caller's job object when Windows allows it"""
     out = open(log, "ab")
     try:
         kw = dict(stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=env, cwd=HERE, close_fds=True)
         if os.name != "nt": return subprocess.Popen(cmd, start_new_session=True, **kw)
-        base = 0x00000008 | 0x00000200   # DETACHED_PROCESS, CREATE_NEW_PROCESS_GROUP
+        base = 0x08000000 | 0x00000200   # CREATE_NO_WINDOW, CREATE_NEW_PROCESS_GROUP
         try: return subprocess.Popen(cmd, creationflags=base | 0x01000000, **kw)   # CREATE_BREAKAWAY_FROM_JOB
         except OSError: return subprocess.Popen(cmd, creationflags=base, **kw)
     finally: out.close()
@@ -524,7 +524,7 @@ def cmd_guard(a):
     if not a.job: raise Fail("Name the job whose folder the guard keeps file changes in: guard <job id>.")
     jd = job_folder(jobs_folder(a), a.job)
     def test(path):
-        r = subprocess.run([sys.executable, "-I", os.path.join(DASH, "claude_hook.py"), jd, "build"], input=json.dumps({"tool_name": "Write", "tool_input": {"file_path": path}, "cwd": proj}).encode("utf-8"), capture_output=True, timeout=30)
+        r = subprocess.run([sys.executable, "-I", os.path.join(DASH, "claude_hook.py"), jd, "build"], input=json.dumps({"tool_name": "Write", "tool_input": {"file_path": path}, "cwd": proj}).encode("utf-8"), capture_output=True, timeout=30, creationflags=0x08000000 if os.name == "nt" else 0)
         return r.returncode
     if test(os.path.join(proj, "gaiatree-guard-check.txt")) != 2 or test(os.path.join(jd, "tools.py")) != 0:
         raise Fail("The guard (dashboard/claude_hook.py) did not answer as it must, so it was not installed.")
