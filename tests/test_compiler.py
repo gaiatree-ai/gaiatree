@@ -271,7 +271,7 @@ try:
     s, _b = http(PB, "POST", "/api/job/%s/tests/note/settle" % JV, SV.TOKEN, {"id": nid, "settled": True}); check("7 (setup) the user leaves the note untested on the page", s == 200, s)
     c, out = gtin("validate", JV, "--jobs", JB, "--minutes", "4")
     check("7 a last validate needs no test writer pass and ends validated with gaps (exit code 0)", c == 0 and "Validation of %s: validated gaps" % JV in out and len(wlog()) == 2 and not BUILDER, out)
-    check("7 ...and prints the run command for the user, saying Claude never runs it", "For the user, to run the job (Claude never runs it):" in out and ("gaiatree.py\" run %s --request" % JV) in out, out)
+    check("7 ...and prints the run command for the user, saying Claude never runs it", "For the user, to run the job (Claude never runs it), in PowerShell:" in out and ("gaiatree.py' run %s --request" % JV) in out, out)
     seen = {}
     real_sv = SV.start_validate
     try:
@@ -288,7 +288,7 @@ SKMD = open(os.path.join(POC, "skill", "gaiatree-compile", "SKILL.md"), encoding
 fm = re.match(r"^---\nname: (\S+)\ndescription: (.+)\n---\n", SKMD)
 check("8 the skill has Claude Code's front matter: its name and a description that says when to use it", fm and fm.group(1) == "gaiatree-compile" and "Use when" in fm.group(2), SKMD[:200])
 check("8 the skill is the procedure: serve, new with the source, kit, read only, the list, build with tool, measure and test_card, check_job, validate, export, report", all(x in SKMD for x in ("GT serve", "GT new --source", "GT kit", "read-only", "save_plan", "GT tool <job id>", "measure", "test_card", "check_job", "GT validate <job id>", "GT export <job id>", "Report to the user")), "")
-check("8 the skill never has Claude start a run: no run command in it, and it says runs belong to the user", not re.search(r"(GT|gaiatree\.py\"?)\s+run\b", SKMD) and "Never start a run of the job" in SKMD and "run.cmd" in SKMD, re.findall(r".{20}\brun\b.{20}", SKMD)[:5])
+check("8 the skill never has Claude start a run: no run command in it, and it says runs belong to the user", not re.search(r"(GT|gaiatree\.py\"?)\s+run\b", SKMD) and "Never start a run of the job" in SKMD and "printed PowerShell export command" in SKMD, re.findall(r".{20}\brun\b.{20}", SKMD)[:5])
 check("8 the skill never has Claude change grants or install the guard for the user", "Never change what the job may do" in SKMD and "do not run it for them" in SKMD, "")
 P8 = os.path.join(ROOT, "proj8"); os.makedirs(P8); dest8 = os.path.join(P8, ".claude", "skills", "gaiatree-compile", "SKILL.md")
 c, out = gt("install-skill", "--project", P8); inst = open(dest8, encoding="utf-8").read() if os.path.exists(dest8) else ""
@@ -448,7 +448,7 @@ try:
         V12.clear(); V12.update(state=state12, reason="made up", counts={"tests": 4, "passed": 3, "failed": 1, "disputed": 0, "stale": 0})
         c12, o12 = gtin("validate", "job-f1", "--jobs", J12, "--minutes", "1")
         check("12 validate in the state %s prints one plain line saying so and that the job can be run, then the run command for the user (exit code %d as before)" % (state12, want_code),
-              c12 == want_code and ("The job %s" % said) in o12 and "For the user, to run the job (Claude never runs it): python" in o12 and o12.index(said) < o12.index("For the user, to run the job") and 'run job-f1 --request "<what you want done>" --jobs "%s"' % J12 in o12, o12)
+              c12 == want_code and ("The job %s" % said) in o12 and "For the user, to run the job (Claude never runs it), in PowerShell: python" in o12 and o12.index(said) < o12.index("For the user, to run the job") and 'run job-f1 --request "<what you want done>" --jobs %s' % G.ps_quote(J12) in o12, o12)
     V12.clear(); V12.update(state="failing", reason="made up")
     c12, o12 = gtin("validate", "job-f2", "--jobs", J12, "--minutes", "1")
     check("12 a job with no cards cannot be run: validate says so in plain words and prints no run command", c12 == 1 and "has no cards or no first card yet, so it cannot be run" in o12 and "For the user, to run the job" not in o12, o12)
@@ -485,18 +485,51 @@ check("12 the compiler's role part says to run gaiatree.py tools for the argumen
 # -- the run line for PowerShell, in export, its README and the docs
 c, out = gt("stop", "--jobs", JA)
 OUT12 = os.path.join(ROOT, "export_12")
-c, out = gt("export", JID, OUT12, "--jobs", JA, "--settings", SETT); rl12 = os.path.join(OUT12, "run.cmd")
-check("12 export prints the PowerShell line with the full path (& \"<folder>\\run.cmd\" <run name> \"<request>\") and says which line is for Command Prompt", c == 0 and ('(the default Windows terminal): & "%s" <run name> "<what you want done>"' % rl12) in out and ('In Command Prompt (cmd) the line is: "%s" <run name>' % rl12) in out, out)
+c, out = gt("export", JID, OUT12, "--jobs", JA, "--settings", SETT); rl12 = os.path.join(OUT12, "run_export.py")
+check("12 export prints the PowerShell line with the full path (python -I -B '<folder>\\run_export.py' <run name> \"<request>\") and says which line is for Command Prompt", c == 0 and ('(the default Windows terminal): python -I -B %s <run name> "<what you want done>"' % G.ps_quote(rl12)) in out and ('In Command Prompt (cmd) the line is: "%s" <run name>' % os.path.join(OUT12, "run.cmd")) in out, out)
 rt12 = open(os.path.join(OUT12, "README.txt"), encoding="utf-8").read(); dc12 = open(os.path.join(POC, "docs", "COMPILER.md"), encoding="utf-8").read()
-check("12 the exported README gives .\\run.cmd for PowerShell and run.cmd for Command Prompt, for a run and for answering a stop", all(x in rt12 for x in ('In PowerShell (the default Windows terminal), type:\n  .\\run.cmd <run name> "<what you want done>"', 'In Command Prompt (cmd), type the same without the .\\ :\n  run.cmd <run name>', '.\\run.cmd <run name> "<same request>" --answer <word> --gate-occurrence <n>')) and "\n  run.cmd <run name> \"<same request>\"" not in rt12, rt12[:900])
-check("12 docs/COMPILER.md gives both lines too", '`.\\run.cmd <run name> "<request>"`' in dc12 and "in Command Prompt `run.cmd <run name>" in dc12, "")
+check("12 the exported README gives python -I -B .\\run_export.py for PowerShell and run.cmd for Command Prompt, for a run and for answering a stop", all(x in rt12 for x in ('In PowerShell (the default Windows terminal), type:\n  python -I -B .\\run_export.py <run name> "<what you want done>"', 'In Command Prompt (cmd), type:\n  run.cmd <run name>', 'python -I -B .\\run_export.py <run name> "<same request>" --answer <word> --gate-occurrence <n>')) and "\n  run.cmd <run name> \"<same request>\"" not in rt12, rt12[:900])
+check("12 docs/COMPILER.md gives both lines too", '`python -I -B .\\run_export.py <run name> "<request>"`' in dc12 and "in Command Prompt `run.cmd <run name>" in dc12, "")
 if os.name == "nt":
-    line12 = re.search(r"\(the default Windows terminal\): (& \".*?\") <run name> \"<what you want done>\"", out).group(1) + ' r12 "add a note about lunch"'
+    m12 = re.search(r"\(the default Windows terminal\): (python -I -B '(?:[^']|'')*') <run name> \"<what you want done>\"", out)
+    line12 = (m12.group(1) if m12 else "python -I -B 'no printed line'") + ' r12 "add a note about lunch"'
     ps12 = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", line12], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, cwd=ROOT, env=dict(os.environ, PYTHONIOENCODING="utf-8"))
     check("12 the printed PowerShell line works as typed in PowerShell: the export runs and finishes", ps12.returncode == 0 and "STOPPED: finished" in ps12.stdout, (ps12.stdout + ps12.stderr)[-400:])
-    ps12b = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", '.\\run.cmd r13 "add a note about lunch"'], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, cwd=OUT12, env=dict(os.environ, PYTHONIOENCODING="utf-8"))
-    check("12 and the README's .\\run.cmd line works typed in PowerShell inside the export folder", ps12b.returncode == 0 and "STOPPED: finished" in ps12b.stdout, (ps12b.stdout + ps12b.stderr)[-400:])
+    ps12b = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", 'python -I -B .\\run_export.py r13 "add a note about lunch"'], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, cwd=OUT12, env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+    check("12 and the README's python -I -B .\\run_export.py line works typed in PowerShell inside the export folder", ps12b.returncode == 0 and "STOPPED: finished" in ps12b.stdout, (ps12b.stdout + ps12b.stderr)[-400:])
 else: skip("12 the printed run lines typed in PowerShell", "Windows only")
+
+# ---- 13: paths in printed PowerShell commands are literals: a folder name with $, a backtick, $( ) or an apostrophe is neither expanded nor run
+print("13 printed paths are PowerShell literals")
+ODD13 = ["it\u2018s", "it\u2019s", "it\u201as", "it\u201bs", "x\u2019; Write-Output INJECTED; #", "plain", "C:\\x\\$demo", "a`b", "$(Get-Date)", "it's", "''", "$env:TEMP `$x $(whoami) 'q'"]
+if os.name == "nt":
+    for s13 in ODD13:
+        r13 = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::Out.Write(%s)" % G.ps_quote(s13)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        check("13 ps_quote(%a) reads back in PowerShell as exactly that text" % s13, r13.returncode == 0 and r13.stdout == s13, (r13.stdout, r13.stderr[-200:]))
+    D13 = os.path.join(ROOT, "odd $demo `t $(Get-Date) it's %TEMP% it\u2019s")
+    c, out = gt("export", JID, os.path.join(D13, "out"), "--jobs", JA, "--settings", SETT)
+    m13 = re.search(r"\(the default Windows terminal\): (python -I -B '(?:[^']|'')*') <run name>", out)
+    check("13 export into a folder named with $, a backtick, $( ) and an apostrophe prints a single-quoted path", c == 0 and m13 and m13.group(1) == "python -I -B " + G.ps_quote(os.path.join(D13, "out", "run_export.py")), out)
+    if m13:
+        ps13 = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", m13.group(1) + ' r13 "add a note about lunch"'], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, cwd=ROOT, env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+        check("13 that printed line, typed in PowerShell, runs the export in that very folder", ps13.returncode == 0 and "STOPPED: finished" in ps13.stdout and os.path.isdir(os.path.join(D13, "out", "runs", "r13")), (ps13.stdout + ps13.stderr)[-400:])
+    J13 = os.path.join(D13, "jobs"); os.makedirs(J13, exist_ok=True)
+    c, out = gt("kit", "--jobs", J13); c, out = gt("validate", "job-none", "--jobs", J13)
+    m13b = re.search(r"serve --jobs ('(?:[^']|'')*')", out)
+    if m13b:
+        r13b = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::Out.Write(%s)" % m13b.group(1)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    check("13 with no server, the printed serve line gives the odd jobs folder as a literal PowerShell reads back exactly", m13b and r13b.stdout == J13, out)
+    real13 = (G.req, G.need_server); G.req = req12; G.need_server = lambda a: {"port": 1, "token": "t"}
+    try:
+        V12.clear(); V12.update(state="validated", reason="made up", counts={"tests": 1, "passed": 1, "failed": 0, "disputed": 0, "stale": 0})
+        os.makedirs(os.path.join(J13, "job-f1"), exist_ok=True); json.dump({"start": "a", "blocks": [{"id": "a"}]}, open(os.path.join(J13, "job-f1", "tree.json"), "w"))
+        c13, o13 = gtin("validate", "job-f1", "--jobs", J13, "--minutes", "1")
+    finally: G.req, G.need_server = real13
+    m13c = re.search(r"--jobs ('(?:[^']|'')*')", o13)
+    if m13c:
+        r13c = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::Out.Write(%s)" % m13c.group(1)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    check("13 validate's printed run command gives the odd jobs folder as a literal PowerShell reads back exactly", m13c and r13c.stdout == J13 and "in PowerShell: python '" in o13, o13)
+else: skip("13 printed paths in PowerShell", "Windows only")
 
 fake.shutdown()
 print("\n%d checks, %d passed, %d failed, %d skipped" % (len(PASSED) + len(FAILS), len(PASSED), len(FAILS), len(SKIPPED)))

@@ -128,7 +128,7 @@ def answers(st):
 def need_server(a):
     jobs = jobs_folder(a); st = read_state(jobs)
     if not st or not answers(st):
-        raise Fail("No %s server is running for the jobs folder %s. Start it with: python \"%s\" serve%s" % (PRODUCT, jobs, os.path.join(HERE, "gaiatree.py"), (' --jobs "%s"' % jobs) if a.jobs else ""))
+        raise Fail("No %s server is running for the jobs folder %s. Start it (in PowerShell) with: python %s serve%s" % (PRODUCT, jobs, ps_quote(os.path.join(HERE, "gaiatree.py")), (" --jobs " + ps_quote(jobs)) if a.jobs else ""))
     if not a.settings and st.get("settings"): use_settings(st["settings"])   # the same settings the server was started with
     return st
 
@@ -137,6 +137,10 @@ def free_port():
         s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
         if p not in AVOID_PORTS: return p
     raise Fail("No free port was found on 127.0.0.1.")
+
+def ps_quote(s):
+    """A PowerShell literal: double every ASCII or Unicode single-quote delimiter."""
+    return "'" + "".join(c * 2 if c in "'\u2018\u2019\u201a\u201b" else c for c in str(s)) + "'"
 
 def spawn_detached(cmd, log, env):
     """the server runs on after this command ends: its own process group, its own hidden console (so programs it starts show no window either), out of the caller's job object when Windows allows it"""
@@ -294,7 +298,7 @@ def cmd_validate(a):
     if not T.get("blocks") or not T.get("start"): say("The job is %s and has no cards or no first card yet, so it cannot be run until it is built." % name)
     else:   # the run command is printed in every end state: validation says how far the tests agree, it does not lock the job
         say("The job is %s%s." % (name, ", and it can be run" if ok else ", not validated, but it can still be run (the checks above say what is not met yet)"),
-            "For the user, to run the job (Claude never runs it): python \"%s\" run %s --request \"<what you want done>\"%s" % (os.path.join(HERE, "gaiatree.py"), jid, (' --jobs "%s"' % jobs_folder(a)) if a.jobs else ""))
+            "For the user, to run the job (Claude never runs it), in PowerShell: python %s run %s --request \"<what you want done>\"%s" % (ps_quote(os.path.join(HERE, "gaiatree.py")), jid, (" --jobs " + ps_quote(jobs_folder(a))) if a.jobs else ""))
     return 0 if ok else 1
 
 def scrub(x):
@@ -376,12 +380,12 @@ What it needs
 
 How to run it
 - Open a terminal in this folder. In PowerShell (the default Windows terminal), type:
-  .\\run.cmd <run name> "<what you want done>"
-  In Command Prompt (cmd), type the same without the .\\ :
+  python -I -B .\\run_export.py <run name> "<what you want done>"
+  In Command Prompt (cmd), type:
   run.cmd <run name> "<what you want done>"
   Use a new run name (letters and digits) for every run. The run's files go in runs\\<run name>\\ (events.jsonl is its log).
-- When a run stops at a stop card it prints WAITING with what it shows and an occurrence number. To answer it, repeat the same run name and request and add the answer word and that number (PowerShell; leave out the .\\ in Command Prompt):
-  .\\run.cmd <run name> "<same request>" --answer <word> --gate-occurrence <n>
+- When a run stops at a stop card it prints WAITING with what it shows and an occurrence number. To answer it, repeat the same run name and request and add the answer word and that number (PowerShell; in Command Prompt replace python -I -B .\\run_export.py with run.cmd):
+  python -I -B .\\run_export.py <run name> "<same request>" --answer <word> --gate-occurrence <n>
 - It prints STOPPED: finished at the end, or STOPPED: stop and ask you when it needs you.
 
 Values the job asks you for
@@ -414,7 +418,7 @@ def values_text(T):
              " (optional)" if s.get("optional") is True else "", ("; the card has a saved answer, used when you give none: " + json.dumps(s["value"], ensure_ascii=False)) if isinstance(s.get("value"), str) and s["value"].strip() else "") for s, c in asked]
     ex = json.dumps({s["name"]: "<your answer>" for s, _c in asked}, ensure_ascii=False, indent=1)
     return "\n".join(lines + ["Give them in a values file, for example values.json holding:", ex,
-                              "and run (PowerShell; leave out the .\\ in Command Prompt): .\\run.cmd <run name> \"<what you want done>\" --values values.json",
+                              "and run (PowerShell; in Command Prompt replace python -I -B .\\run_export.py with run.cmd): python -I -B .\\run_export.py <run name> \"<what you want done>\" --values values.json",
                               "A run started without a value it needs stops and prints WAITING and NEEDS with the names. Answer it with the same run name and request, plus --answer fill --gate-occurrence <n> --values values.json, where the file holds exactly the names it printed."])
 
 def cmd_export(a):
@@ -451,7 +455,7 @@ def cmd_export(a):
     say("Exported the job %s to %s: %d engine files, the job's files, settings.json (no key), run.cmd and README.txt." % (a.job, out, len([n for n in ENGINE if os.path.isfile(os.path.join(out, n))])),
         "Validation state when exported: %s." % (vj.get("state") or "not validated").replace("_", " "),
         "Values the job asks the user for: %s (README.txt says how to give them)." % (", ".join(s["name"] for s, _c in asked_values(T)) or "none"),
-        "For the user, to run it, in PowerShell (the default Windows terminal): & \"%s\" <run name> \"<what you want done>\"" % os.path.join(out, "run.cmd"),
+        "For the user, to run it, in PowerShell (the default Windows terminal): python -I -B %s <run name> \"<what you want done>\"" % ps_quote(os.path.join(out, "run_export.py")),
         "In Command Prompt (cmd) the line is: \"%s\" <run name> \"<what you want done>\"" % os.path.join(out, "run.cmd"))
     return 0
 
@@ -469,7 +473,7 @@ def skill_files():
     out = {}
     for n in sorted(os.listdir(src)):
         if os.path.isfile(os.path.join(src, n)):
-            with open(os.path.join(src, n), encoding="utf-8") as f: out[n] = f.read().replace(SKILL_HOME, home).encode("utf-8")
+            with open(os.path.join(src, n), encoding="utf-8") as f: out[n] = f.read().replace(SKILL_HOME, ps_quote(home)).encode("utf-8")
     return out
 
 def sha(b): return hashlib.sha256(b).hexdigest()
