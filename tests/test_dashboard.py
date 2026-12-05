@@ -771,8 +771,14 @@ try:
 
     # ------------------------------------------------------------ item 10: the release script
     # the program's own folder: no jobs, runtimes, caches or run data are shipped (the tests folder itself is left out of the scan)
-    names = [os.path.join(dp, f) for dp, dn, fs in os.walk(POC) for f in fs if os.path.relpath(dp, POC).split(os.sep)[0] not in ("tests", ".git")]
-    check("10 the program folder has no jobs, runtimes, caches or run data", not any(("jobs" + os.sep in n) or "_runtimes" in n or "__pycache__" in n or n.endswith(".pyc") or "runs" + os.sep in n for n in names), [n for n in names if "jobs" in n][:3])
+    # a first start leaves two files in jobs/ (the server lock and an empty schedule list); only those are allowed, so job files and run data are still caught
+    startup = {os.path.join("jobs", ".gaiatree-server.lock")}; loops_rel = os.path.join("jobs", "loops.json")
+    try:
+        with open(os.path.join(POC, loops_rel), encoding="utf-8") as f:
+            if json.load(f) == {"loops": []}: startup.add(loops_rel)
+    except (OSError, ValueError): pass
+    names = [os.path.join(dp, f) for dp, dn, fs in os.walk(POC) for f in fs if os.path.relpath(dp, POC).split(os.sep)[0] not in ("tests", ".git") and os.path.relpath(os.path.join(dp, f), POC) not in startup]
+    check("10 the program folder has no job files, runtimes, caches or run data except what a first start leaves", not any(("jobs" + os.sep in n) or "_runtimes" in n or "__pycache__" in n or n.endswith(".pyc") or "runs" + os.sep in n for n in names), [n for n in names if "jobs" in n][:3])
     # F A6: setup keeps non-ASCII text, and start.cmd runs a start.ps1 that reads launch.json
     ins = open(os.path.join(POC, "install.ps1"), encoding="utf-8").read(); stc = open(os.path.join(POC, "start.cmd"), encoding="utf-8").read(); stp = open(os.path.join(POC, "start.ps1"), encoding="utf-8").read()
     check("F A6 install.ps1 writes settings.json and launch.json as UTF-8 without a byte order mark, reads the old settings as UTF-8, and writes no launch.cmd", "-Encoding ascii" not in ins and ins.count("UTF8Encoding($false)") >= 2 and "ReadAllText($sf" in ins and "WriteAllText((Join-Path $here \"launch.cmd\")" not in ins, "")
