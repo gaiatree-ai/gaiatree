@@ -456,7 +456,7 @@ def cmd_export(a):
         "Validation state when exported: %s." % (vj.get("state") or "not validated").replace("_", " "),
         "Values the job asks the user for: %s (README.txt says how to give them)." % (", ".join(s["name"] for s, _c in asked_values(T)) or "none"),
         "For the user, to run it, in PowerShell (the default Windows terminal): python -I -B %s <run name> \"<what you want done>\"" % ps_quote(os.path.join(out, "run_export.py")),
-        "In Command Prompt (cmd) the line is: \"%s\" <run name> \"<what you want done>\"" % os.path.join(out, "run.cmd"))
+        "In Command Prompt (cmd), open it in the export folder and type: run.cmd <run name> \"<what you want done>\"")
     return 0
 
 def cmd_run(a):
